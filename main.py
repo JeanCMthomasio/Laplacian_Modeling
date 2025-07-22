@@ -1,0 +1,228 @@
+# Study of system dynamics modeling through the Euler-Lagrange method
+# By Jean Carlos Matter Thomasio
+
+import jax
+import jax.numpy as jnp
+import equinox as eqx
+import diffrax as dfx
+from matplotlib import pyplot as plt
+import time
+
+# Euler rotation matrix
+def rotation_matrix(orientationArray):
+    roll, pitch, yaw = orientationArray
+    return  jnp.array([
+                        [jnp.cos(yaw) * jnp.cos(pitch), jnp.cos(yaw) * jnp.sin(pitch) * jnp.sin(roll) - jnp.sin(yaw) * jnp.cos(roll), jnp.cos(yaw) * jnp.sin(pitch) * jnp.cos(roll) + jnp.sin(yaw) * jnp.sin(roll)],
+                        [jnp.sin(yaw) * jnp.cos(pitch), jnp.sin(yaw) * jnp.sin(pitch) * jnp.sin(roll) + jnp.cos(yaw) * jnp.cos(roll), jnp.sin(yaw) * jnp.sin(pitch) * jnp.cos(roll) - jnp.cos(yaw) * jnp.sin(roll)],
+                        [-jnp.sin(pitch), jnp.cos(pitch) * jnp.sin(roll), jnp.cos(pitch) * jnp.cos(roll)]
+                     ])
+
+def bodyRate2EulerRate(orientationArray):
+    phi, theta, _ = orientationArray
+    return jnp.array([[1, jnp.sin(phi)*jnp.tan(theta), jnp.cos(phi)*jnp.tan(theta)],
+                      [0,                jnp.cos(phi),               -jnp.sin(phi)],
+                      [0, jnp.sin(phi)/jnp.cos(theta), jnp.cos(phi)/jnp.cos(theta)]])
+
+# Harmonic Oscialtor Model using Lagrangian Mechanics
+class HarmonicOscilator(eqx.Module):
+    mass: float
+    spring: float
+
+    def __call__(self, t, position, velocity):
+        K = 0.5 * self.mass  *  (velocity.T @ velocity)
+        T = 0.5 * self.spring * (position.T @ position) + 9.81 * self.mass * position[2]
+        return K-T
+    
+    @jax.jit
+    def acceleration(self, t, position, velocity):
+        d1L  = jax.jacfwd(self, argnums=1)(t, position, velocity) 
+        d2L  = jax.jacfwd(self, argnums=2)
+        d0d2L= jax.jacrev(d2L,  argnums=0)(t, position, velocity)
+        d1d2L= jax.jacrev(d2L,  argnums=1)(t, position, velocity)
+        d2d2L= jax.jacrev(d2L,  argnums=2)(t, position, velocity)
+        return jnp.linalg.inv(d2d2L) @ (d1L - d0d2L - d1d2L @ velocity )
+
+# Teste harmonic system
+def simulateHarmonic():
+    positions = [jnp.array([0.0,0.0,0.0]), jnp.array([0.0,0.0,0.0])]
+    velocitys = [jnp.array([0.0,0.0,0.0]), jnp.array([0.0,0.0,0.0])]
+
+    projetil = HarmonicOscilator(mass=1.0, spring=100)
+
+    n_time_points = 1000
+    t0 = 0.0
+    tf = 1.0
+    timeSpan = jnp.linspace(t0, tf, n_time_points)
+    dt = (tf-t0)/n_time_points
+
+    startTime = time.time()
+    for i, t in enumerate(timeSpan, start=1):
+
+        acc = projetil.acceleration(t, positions[i], velocitys[i])
+
+        possition_new =  positions[i] + velocitys[i] * dt +  0.5 * acc * dt**2
+        positions.append(possition_new)
+
+        velocitys_new = (4*velocitys[i] - velocitys[i-1] + 2*acc * dt)/3
+        velocitys.append(velocitys_new)
+
+    print(f"Time for loop execution: {time.time()-startTime}")
+
+    plt.plot(timeSpan, [z for x,y,z in velocitys][1:-1])
+    # plt.plot(timeSpan, [jnp.cos(t*jnp.sqrt(100)) for t in timeSpan])
+    plt.show()
+
+# Rigid Body Dynamics using Lagrangian Mechanics in State Space Formulation
+# Ref: Structure and interpretation of classical mechanics 2.10 
+class AxisSymetricTopStateSpace(eqx.Module):
+    '''
+    Class for modeling a axissymetric top
+    '''
+    @jax.jit
+    def __call__(self, t, state, args):
+
+        # Splits the state into components
+        # orientation      = state[0:3]
+        angularVelocities= state[3:6]
+    
+        # Compute the linear and angular aceletations
+        accelerations   = self.acceleration(t, state, args)
+
+        # Compute the state rate of change
+        dState_dt = jnp.concat([angularVelocities, accelerations])
+        return dState_dt
+
+    @jax.jit
+    def lagrangian(self, t, generalizedCooordinates, generalizedVelocities):
+        theta, phi, psi          = generalizedCooordinates
+        thetaDot, phiDot, psiDot = generalizedVelocities
+        K = 0.5 * (3.28*10**-4) * (thetaDot**2 + phiDot**2 * jnp.sin(theta)**2) + 0.5 * (6.60*10**-5) * (psiDot + phiDot * jnp.cos(theta))**2
+        T = 0.0456 * jnp.cos(theta)
+        return K-T
+    
+    @jax.jit
+    def acceleration(self, t, state, generalizedForces):
+        '''
+        Ref: Structure and interpretation of classical mechanics Eq. 1.128 (pág. 69)
+        '''
+        generalizedCooordinates = state[0: 3]
+        generalizedVelocities   = state[3: 6]
+        d1L  = jax.jacfwd(self.lagrangian, argnums=1)(t, generalizedCooordinates, generalizedVelocities) 
+        d2L  = jax.jacfwd(self.lagrangian, argnums=2)
+        d0d2L= jax.jacrev(d2L,  argnums=0)(t, generalizedCooordinates, generalizedVelocities)
+        d1d2L= jax.jacrev(d2L,  argnums=1)(t, generalizedCooordinates, generalizedVelocities)
+        d2d2L= jax.jacrev(d2L,  argnums=2)(t, generalizedCooordinates, generalizedVelocities)
+        return jnp.linalg.inv(d2d2L) @ (d1L - d0d2L - d1d2L @ generalizedVelocities + generalizedForces)
+
+# Teste axisismetic top
+def simulateAxisSymetricTop():
+    initialState = jnp.concat([jnp.array([0.1,0.0,0.0]),  # Orientation
+                               jnp.array([0.0,-15.0,140.0])]) # Angular Velocity
+
+    axisSymetricTop = AxisSymetricTopStateSpace()
+
+    n_time_points = 1000
+    t0 = 0.0
+    tf = 2.0
+    timeSpan = jnp.linspace(t0, tf, n_time_points)
+    dt = (tf-t0)/n_time_points
+
+    startTime = time.time()
+
+    xs = dfx.diffeqsolve(dfx.ODETerm(axisSymetricTop), 
+                         solver = dfx.Dopri5(), 
+                         stepsize_controller = dfx.ConstantStepSize(), 
+                         t0 = timeSpan[0], 
+                         t1 = timeSpan[-1], 
+                         y0 = initialState, 
+                         dt0 = dt, 
+                         saveat = dfx.SaveAt(ts=timeSpan),
+                         args = (jnp.array([0.0,0.0,0.0])))
+    
+    # print(xs)
+
+    # print(xs.ys)
+
+
+    # print(f"Time for loop execution: {time.time()-startTime}")
+
+    plt.plot(xs.ys[:,1], jnp.pi - xs.ys[:,0], label="theta")
+    # plt.plot(timeSpan, xs.ys[:,1], label="phi")
+    # plt.plot(timeSpan, xs.ys[:,2], label="psi")
+    # plt.plot(timeSpan, xs.ys[:,3], label="thetaDot")
+    # plt.plot(timeSpan, xs.ys[:,4], label="phiDot")
+    # plt.plot(timeSpan, xs.ys[:,5], label="psiDot")
+    # plt.plot(timeSpan, [jnp.cos(t*jnp.sqrt(100)) for t in timeSpan])
+    plt.legend()
+    plt.show()
+
+simulateAxisSymetricTop()
+
+# Rigid Body Dynamics using Lagrangian Mechanics in State Space Formulation
+# Ref: Physically Based Modeling Rigid Body Simulation by David Baraff
+class RigidBodyLagrangianDynamicsStateSpace(eqx.Module):
+    '''
+    Class for modeling a rigid body object in a gravitational field.
+
+    Properties:
+    mass:    float -> Mass of the object
+    inertia: array -> Intertia tensor of the object
+    gravity: array -> Gravitational field vector
+
+    Descriptions:
+
+    state: ndarray = [x, y, z, roll, pitch, yaw, u, v, w, p, q, r]
+                   = [[generalizedCoordinates], [generalizedVelocities]]
+
+    x, y, z -> Coordinates in the global frame of reference
+    roll, pitch, yaw -> Euler angles
+    u, v, w -> Linear velocity in the body frame
+    p, q, r -> Angular velocity in the body frame
+    '''
+    mass: float
+    inertia: jnp.ndarray
+    gravity: jnp.ndarray = jnp.array([0.0, 0.0, -9.81])
+
+    @jax.jit
+    def __call__(self, t, state, args):
+
+        # Splits the state into components
+        coordinates      = state[0:3]
+        orientation      = state[3:6]
+        linearVelocities = state[6:9]
+        angularVelocities= state[9:12]
+        
+        # Rotates the body linear velocities to ground references
+        coordinatesRate =  rotation_matrix(orientationArray = orientation) @ linearVelocities
+        # Turn body angular rates into euler rates
+        orientationRate = bodyRate2EulerRate(orientationArray=orientation) @ angularVelocities
+        # Compute the linear and angular aceletations
+        accelerations   = self.acceleration(t, state, args)
+        # Compute the state rate of change
+        dState_dt = jnp.concat([coordinatesRate, orientationRate, accelerations])
+
+        return dState_dt
+
+    @jax.jit
+    def lagrangian(self, t, generalizedCooordinates, generalizedVelocities):
+        coordinates      = generalizedCooordinates[0:3]
+        orientation      = generalizedCooordinates[3:6]
+        linearVelocities = generalizedVelocities[0:3]
+        angularVelocities= generalizedVelocities[3:6]
+        K =  0.5 * self.inertia[0,0] * (angularVelocities[0]**2 + angularVelocities[1]**2 * jnp.sin(orientation[0])**2) + 0.5 * self.inertia[1,1] * (angularVelocities[2] + angularVelocities[1] * jnp.cos(orientation[0]))**2
+        T = 0.0456 * jnp.cos(orientation[0])
+        return K-T
+    
+    @jax.jit
+    def acceleration(self, t, state, generalizedForces):
+        '''
+        Ref: Structure and interpretation of classical mechanics Eq. 1.128 (pág. 69)
+        '''
+        generalizedCooordinates = state[0: 6]
+        generalizedVelocities   = state[6:12]
+        d1L  = jax.jacfwd(self.lagrangian, argnums=1)(t, generalizedCooordinates, generalizedVelocities) 
+        d2L  = jax.jacfwd(self.lagrangian, argnums=2)
+        d0d2L= jax.jacrev(d2L,  argnums=0)(t, generalizedCooordinates, generalizedVelocities)
+        d1d2L= jax.jacrev(d2L,  argnums=1)(t, generalizedCooordinates, generalizedVelocities)
+        d2d2L= jax.jacrev(d2L,  argnums=2)(t, generalizedCooordinates, generalizedVelocities)
+        return jnp.linalg.inv(d2d2L) @ (d1L - d0d2L - d1d2L @ generalizedVelocities + generalizedForces)
