@@ -9,6 +9,8 @@ from matplotlib import pyplot as plt
 import timeit
 from functools import partial
 from os import environ
+import aerosandbox as asb
+
 # environ['JAX_PLATFORMS'] = 'cpu'
 
 # Euler rotation matrix
@@ -74,6 +76,8 @@ def simulateHarmonic():
     plt.plot(timeSpan, [z for x,y,z in velocitys][1:-1])
     # plt.plot(timeSpan, [jnp.cos(t*jnp.sqrt(100)) for t in timeSpan])
     plt.show()
+
+# simulateHarmonic()
 
 # Rigid Body Dynamics using Lagrangian Mechanics in State Space Formulation
 # Ref: Structure and interpretation of classical mechanics 2.10 
@@ -162,7 +166,7 @@ def simulateAxisSymetricTop():
 
 # Rigid Body Dynamics using Lagrangian Mechanics in State Space Formulation
 # Ref: Physically Based Modeling Rigid Body Simulation by David Baraff
-class RigidBodyLagrangianDynamicsStateSpace(eqx.Module):
+class RigidBodySS(eqx.Module):
     '''
     Class for modeling a rigid body object in a gravitational field in a State Space formulation.
 
@@ -186,7 +190,7 @@ class RigidBodyLagrangianDynamicsStateSpace(eqx.Module):
     inertia: jnp.ndarray
     gravity: jnp.ndarray = jnp.array([0.0, 0.0, -9.81])
 
-    @partial(jax.jit, static_argnames=['generalizedForces'])
+    # @partial(jax.jit, static_argnames=['generalizedForces'])
     def __call__(self, t, state, generalizedForces):
 
         # Splits the state into components
@@ -201,15 +205,17 @@ class RigidBodyLagrangianDynamicsStateSpace(eqx.Module):
         # Turn body angular rates into euler rates
         orientationRate = bodyRate2EulerRate(orientationArray=orientation) @ angularVelocities
 
-        # Compute the linear and angular aceletations
-        # resultantForce = generalizedForces(t, state) + self.dynamicForces(t, state) 
-        # resultantForce += self.constrainForces(t, state, resultantForce)
+        # Computes resultant forces
+        resultantForce = generalizedForces(t, state) 
 
-        resultantForce  = generalizedForces(t, state)
-        accelerations   = self.acceleration(t, state, resultantForce)
+        # Compute the linear and angular acelerations
+        accelerations  = self.acceleration(t, state, resultantForce)
+
+        # Correct for constrains
+        constrainedAccelerations = self.constrainAccelerations(t, state, accelerations)
 
         # Compute the state rate of change
-        dState_dt = jnp.concat([coordinatesRate, orientationRate, accelerations])
+        dState_dt = jnp.concat([coordinatesRate, orientationRate, constrainedAccelerations])
 
         return dState_dt
 
@@ -237,21 +243,21 @@ class RigidBodyLagrangianDynamicsStateSpace(eqx.Module):
         d2d2L= jax.jacrev(d2L,  argnums=2)(t, generalizedCooordinates, generalizedVelocities)
         return jnp.linalg.inv(d2d2L) @ (d1L - d0d2L - d1d2L @ generalizedVelocities + resultantForces)
 
-    def dynamicForces(self, t, state):
-        '''
-        Computes forces dependent on the state;
-        '''
+    def constrains (self, state):
         pass
-
-    def constrainForces(self, t, state, generalizedForces):
+        
+    def constrainAccelerations(self, t, state, accelerations):
         '''
         Computes forces due to the geometric constrains imposed
         '''
-        pass
+        return accelerations
 
 def intermediateAxisTheorem():
-    body = RigidBodyLagrangianDynamicsStateSpace(mass = 1.0,
-                                                 inertia= jnp.array([[1000.0, 0.0, 0.0],[0.0, 100.0, 0.0], [0.0, 0.0, 10.0]]))
+    '''
+    Evaluates the RigidBodySS class by investigating the intermediate Axis theorem
+    '''
+    body = RigidBodySS(mass = 1.0,
+                       inertia= jnp.array([[1000.0, 0.0, 0.0],[0.0, 100.0, 0.0], [0.0, 0.0, 10.0]]))
     
     initPosition   = jnp.array([  0.0,  0.0, 0.0])
     initOrienttion = jnp.array([  0.1,  0.0, 0.0])
@@ -296,6 +302,99 @@ def intermediateAxisTheorem():
     plt.legend()
     plt.show()
     
-intermediateAxisTheorem()
+# intermediateAxisTheorem()
 
+# Constrained rigid body dynamics
+# Ref: Physically Based Modeling: Principles and Practice / Constrained Dynamics (Andrew Witkin)
+class ConstrainedRigidBodySS(RigidBodySS):
+
+    def constrains(self, t, generalizedCooordinates):
+        linearCoordinates = generalizedCooordinates[0:3]
+        angularCoordinates= generalizedCooordinates[3:6]
+
+        linearConstraint  = jnp.dot(linearCoordinates, linearCoordinates) - 1
+        angularConstraint = jnp.zeros_like(angularCoordinates)
+
+        return jnp.concat([jnp.array([linearConstraint]), angularConstraint])
+    
+    def constrainAccelerations(self, t, state, accelerations):
+        '''
+        Computes forces due to the geometric constrains imposed
+        '''
+        generalizedCooordinates = state[0: 6]
+        generalizedVelocities   = state[6:12]
+    
+        # Jacobian of the constrains
+        dCdx    = jax.jacobian(self.constrains, argnums=1)(t, generalizedCooordinates)
+        dCDotdx = jax.jacobian(jax.jacfwd(self.constrains, argnums=0), argnums=1)(t, generalizedCooordinates)
+        
+        A = jnp.linalg.inv(dCdx @ dCdx.T)
+
+        b = -dCDotdx @ generalizedVelocities - dCdx @  accelerations
+
+        return accelerations + dCdx.T @ A @ b
+
+
+def ConstrainedSimulation():
+    body = ConstrainedRigidBodySS(mass = 1.0,
+                                  inertia= jnp.array([[1000.0, 0.0, 0.0],[0.0, 100.0, 0.0], [0.0, 0.0, 10.0]]))
+    
+    initPosition   = jnp.array([  0.0,  0.0, 0.0])
+    initOrienttion = jnp.array([  0.0,  0.0, 0.0])
+    initLinVelocity= jnp.array([  0.0,  0.0, 0.0])
+    initAngVelocity= jnp.array([  0.0,  0.0, 0.0])
+    initState = jnp.concat([initPosition, initOrienttion, initLinVelocity, initAngVelocity])
+
+    def noForce(t, state):
+        generalizedCooordinates = state[0: 6]
+        generalizedVelocities   = state[6:12]
+        # return -generalizedVelocities
+        return jnp.zeros_like(generalizedCooordinates)
+    
+    
+    dt = 0.01
+    t0 = 0.0
+    tf = 10.0
+    timeSpan = jnp.arange(t0, tf,dt)
+
+    xs = dfx.diffeqsolve(dfx.ODETerm(body), 
+                        solver = dfx.Dopri5(), 
+                        stepsize_controller = dfx.ConstantStepSize(),#dfx.PIDController(atol=10**(-6), rtol=10**(-6)), 
+                        t0 = t0, 
+                        t1 = tf, 
+                        dt0 = dt,
+                        saveat= dfx.SaveAt(ts=timeSpan),
+                        y0 = initState, 
+                        args = (noForce),
+                        max_steps=100_000)
+    
+
+    print(xs.ys)
+    
+
+    plt.plot(timeSpan, xs.ys[:,0], label="x")
+    plt.plot(timeSpan, xs.ys[:,1], label="y")
+    plt.plot(timeSpan, xs.ys[:,2], label="z")
+    plt.title("Euler Angle Rates")
+    plt.xlabel("Time (s)")
+    plt.ylabel("Euler Rates (rad/s)")
+    plt.grid()
+    plt.legend()
+    plt.show()
+
+
+    # Plots the Euler Angle Rates
+    rotVel = xs.ys[:,9:12]
+    orientation = xs.ys[:,3:6]
+    omega = jax.vmap(lambda rot, orientation: bodyRate2EulerRate(orientation) @ rot)(rotVel, orientation)
+    
+    # plt.plot(timeSpan, omega[:,0], label="thetaDot")
+    # plt.plot(timeSpan, omega[:,1], label="phiDot")
+    # plt.plot(timeSpan, omega[:,2], label="psiDOt")
+    # plt.title("Euler Angle Rates")
+    # plt.xlabel("Time (s)")
+    # plt.ylabel("Euler Rates (rad/s)")
+    # plt.grid()
+    # plt.legend()
+    # plt.show()
 
