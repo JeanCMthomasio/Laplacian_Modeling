@@ -6,12 +6,12 @@ import jax.numpy as jnp
 import equinox as eqx
 import diffrax as dfx
 from matplotlib import pyplot as plt
-import timeit
+import time
 from functools import partial
 from os import environ
-import aerosandbox as asb
+# import aerosandbox as asb
 
-# environ['JAX_PLATFORMS'] = 'cpu'
+environ['JAX_PLATFORMS'] = 'cpu'
 
 # Euler rotation matrix
 def rotationMatrix(orientationArray):
@@ -29,6 +29,7 @@ def bodyRate2EulerRate(orientationArray):
                       [0, jnp.sin(phi)/jnp.cos(theta), jnp.cos(phi)/jnp.cos(theta)]])
 
 # Harmonic Oscialtor Model using Lagrangian Mechanics
+# Ref: Structure and interpretation of classical mechanics 2.10 
 class HarmonicOscilator(eqx.Module):
     mass: float
     spring: float
@@ -134,7 +135,7 @@ def simulateAxisSymetricTop():
     timeSpan = jnp.linspace(t0, tf, n_time_points)
     dt = (tf-t0)/n_time_points
 
-
+    startTime = time.time()
     xs = dfx.diffeqsolve(dfx.ODETerm(axisSymetricTop), 
                          solver = dfx.Dopri5(), 
                          stepsize_controller = dfx.ConstantStepSize(), 
@@ -145,22 +146,34 @@ def simulateAxisSymetricTop():
                          saveat = dfx.SaveAt(ts=timeSpan),
                          args = (jnp.array([0.0,0.0,0.0])))
     
-    # print(xs)
 
-    print(xs.ys)
+    print(f"Time for loop execution: {time.time()-startTime}")
+
+    # Structure and interpretation of classical mechanics Figure 2.5
+    plt.plot(timeSpan, jnp.pi - xs.ys[:,0], label="theta")
+    plt.ylim(0, jnp.pi)
+    plt.grid()
+    plt.legend()
+    plt.show()
 
 
-    # print(f"Time for loop execution: {time.time()-startTime}")
+    # Structure and interpretation of classical mechanics Figure 2.6
+    phi = jnp.mod(xs.ys[:,1], 2*jnp.pi)
+    mask = jnp.abs(jnp.diff(phi))>5.0
+    phi = phi[1:].at[mask].set(jnp.nan)
+    plt.plot(timeSpan[1:], phi, label="phi")
+    plt.ylim(0, 2*jnp.pi)
+    plt.grid()
+    plt.legend()
+    plt.show()
 
-    # plt.plot(xs.ys[:,1], jnp.pi - xs.ys[:,0], label="theta")
-    # plt.plot(timeSpan, xs.ys[:,1], label="phi")
-    # plt.plot(timeSpan, xs.ys[:,2], label="psi")
-    # plt.plot(timeSpan, xs.ys[:,3], label="thetaDot")
-    # plt.plot(timeSpan, xs.ys[:,4], label="phiDot")
-    # plt.plot(timeSpan, xs.ys[:,5], label="psiDot")
-    # plt.plot(timeSpan, [jnp.cos(t*jnp.sqrt(100)) for t in timeSpan])
-    # plt.legend()
-    # plt.show()
+
+    # Structure and interpretation of classical mechanics Figure 2.7
+    plt.plot(timeSpan, xs.ys[:,5], label="psiDot")
+    plt.ylim(0, 200)
+    plt.grid()
+    plt.legend()
+    plt.show()
 
 # simulateAxisSymetricTop()
 
@@ -190,8 +203,8 @@ class RigidBodySS(eqx.Module):
     inertia: jnp.ndarray
     gravity: jnp.ndarray = jnp.array([0.0, 0.0, -9.81])
 
-    # @partial(jax.jit, static_argnames=['generalizedForces'])
-    def __call__(self, t, state, generalizedForces):
+    @partial(jax.jit, static_argnames=['generalizedForces', 'controlInput'])
+    def __call__(self, t, state, generalizedForces, controlInput = None):
 
         # Splits the state into components
         # coordinates      = state[0:3]
@@ -206,7 +219,7 @@ class RigidBodySS(eqx.Module):
         orientationRate = bodyRate2EulerRate(orientationArray=orientation) @ angularVelocities
 
         # Computes resultant forces
-        resultantForce = generalizedForces(t, state) 
+        resultantForce = generalizedForces(t, state) + self.dynamics(t, state, controlInput)
 
         # Compute the linear and angular acelerations
         accelerations  = self.acceleration(t, state, resultantForce)
@@ -252,6 +265,12 @@ class RigidBodySS(eqx.Module):
         '''
         return accelerations
 
+    def dynamics(self, t, state, controlInput):
+        generalizedCooordinates = state[0: 6]
+        generalizedVelocities   = state[6:12]
+        return jnp.zeros_like(generalizedCooordinates)
+
+
 def intermediateAxisTheorem():
     '''
     Evaluates the RigidBodySS class by investigating the intermediate Axis theorem
@@ -270,7 +289,6 @@ def intermediateAxisTheorem():
         generalizedVelocities   = state[6:12]
         # return -generalizedVelocities
         return jnp.zeros_like(generalizedCooordinates)
-    
     
     dt = 0.01
     t0 = 0.0
@@ -304,6 +322,115 @@ def intermediateAxisTheorem():
     
 # intermediateAxisTheorem()
 
+def droneSimulation():
+    '''
+    Evaluates the RigidBodySS class by investigating the intermediate Axis theorem
+    '''
+    class Drone(RigidBodySS):
+        
+        density: float = 1.0
+
+        # Converts the thrust, pitch, roll and yaw commands into target RPSs for the motors
+        motorMixingMatrix = jnp.array([
+            [1.0, 1.0, 1.0, 1.0],
+            [1.0,-1.0, 1.0,-1.0],
+            [1.0,-1.0,-1.0, 1.0],
+            [1.0, 1.0,-1.0,-1.0],
+        ])
+
+        # Position of the motors
+        motorPositions = jnp.array([
+            [ 1.0, 0.0, 0.0],
+            [ 0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [ 0.0,-1.0, 0.0],
+        ])
+
+        # Propelers caracteristics
+        propelerDiameters = jnp.array([1.0, 1.0, 1.0, 1.0])
+
+        propelerTrustPolar  = jnp.full_like(propelerDiameters, fill_value=dfx.LinearInterpolation(ts=jnp.linspace(-0.1, 1, 10), ys=jnp.linspace(0.1, -0.02, 10)))
+        
+        propelerTorquePolar = jnp.full_like(propelerDiameters, fill_value=dfx.LinearInterpolation(ts=jnp.linspace(-0.1, 1, 10), ys=jnp.linspace(0.1, -0.02, 10)))
+        
+        # Computes the forces generated by the propelers
+        def propelerForces(self, rps:float, speed:float, density:float, diameter:float, Ct:dfx.LinearInterpolation, Cq:dfx.LinearInterpolation):
+            '''
+            Ref: UIUC Propeler Data Site
+            '''
+            J = speed/(rps*diameter)
+            T = Ct.evaluate(J) * (density * rps**2 * diameter**4)
+            Q = Cq.evaluate(J) * (density * rps**3 * diameter**5)
+            return jnp.array([T, Q])
+        
+        def dynamics(self, t, state, controlInput:dfx.LinearInterpolation):
+            # coordinates      = state[0:3]
+            # orientation       = state[3:6]
+            linearVelocities  = state[6:9]
+            angularVelocities = state[9:12]
+
+            # Evaluate target RPSs in the 
+            rps = self.motorMixingMatrix @ controlInput.evaluate(t)
+
+            # v_engine = V + omega x r
+            engineSpeed = linearVelocities + jnp.linalg.cross(angularVelocities, self.motorPositions)
+
+            # Calculate trhust and torques
+            thrusts, torques = self.propelerForces( rps, 
+                                                    engineSpeed, 
+                                                    self.density, 
+                                                    self.propelerDiameters, 
+                                                    self.propelerTrustPolar, 
+                                                    self.propelerTorquePolar )
+
+            # Sum thrust and torques
+            resultantThrust = jnp.sum(thrusts)
+            resultantTorque = jnp.sum(torques)
+
+            # Concatenate and returns resultants
+            return jnp.concatenate([resultantThrust, resultantTorque])
+    
+    drone = Drone(mass = 1.0,
+                  inertia= jnp.array([[100.0, 0.0, 0.0],[0.0, 100.0, 0.0], [0.0, 0.0, 100.0]]))
+
+    initPosition   = jnp.array([  0.0,  0.0, 0.0])
+    initOrienttion = jnp.array([  0.0,  0.0, 0.0])
+    initLinVelocity= jnp.array([  0.0,  0.0, 0.0])
+    initAngVelocity= jnp.array([  0.0,  0.0, 0.0])
+    initState = jnp.concat([initPosition, initOrienttion, initLinVelocity, initAngVelocity])
+
+
+
+    # dt = 0.01
+    # t0 = 0.0
+    # tf = 10.0
+    # timeSpan = jnp.arange(t0, tf,dt)
+
+    # xs = dfx.diffeqsolve(dfx.ODETerm(drone), 
+    #                     solver = dfx.Dopri5(), 
+    #                     stepsize_controller = dfx.PIDController(atol=10**(-6), rtol=10**(-6)), 
+    #                     t0 = t0, 
+    #                     t1 = tf, 
+    #                     dt0 = dt,
+    #                     saveat= dfx.SaveAt(ts=timeSpan),
+    #                     y0 = initState, 
+    #                     args = (noForce))
+
+    # # Plots the Euler Angle Rates
+    # rotVel = xs.ys[:,9:12]
+    # orientation = xs.ys[:,3:6]
+    # omega = jax.vmap(lambda rot, orientation: bodyRate2EulerRate(orientation) @ rot)(rotVel, orientation)
+    
+    # plt.plot(timeSpan, omega[:,0], label="thetaDot")
+    # plt.plot(timeSpan, omega[:,1], label="phiDot")
+    # plt.plot(timeSpan, omega[:,2], label="psiDOt")
+    # plt.title("Euler Angle Rates")
+    # plt.xlabel("Time (s)")
+    # plt.ylabel("Euler Rates (rad/s)")
+    # plt.grid()
+    # plt.legend()
+    # plt.show()
+
 # Constrained rigid body dynamics
 # Ref: Physically Based Modeling: Principles and Practice / Constrained Dynamics (Andrew Witkin)
 class ConstrainedRigidBodySS(RigidBodySS):
@@ -334,7 +461,7 @@ class ConstrainedRigidBodySS(RigidBodySS):
 
         return accelerations + dCdx.T @ A @ b
 
-
+# Tests implementation of constrained simulation
 def ConstrainedSimulation():
     body = ConstrainedRigidBodySS(mass = 1.0,
                                   inertia= jnp.array([[1000.0, 0.0, 0.0],[0.0, 100.0, 0.0], [0.0, 0.0, 10.0]]))
@@ -398,3 +525,4 @@ def ConstrainedSimulation():
     # plt.legend()
     # plt.show()
 
+# ConstrainedSimulation()
