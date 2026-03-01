@@ -3,20 +3,67 @@ import equinox as eqx   # https://github.com/patrick-kidger/equinox
 import jax              # https://github.com/jax-ml/jax
 import jax.numpy as jnp
 from functools import partial
-from utilities import bodyRate2EulerRate, rotationMatrix
+from .utilities import bodyRate2EulerRate, rotationMatrix
+from abc import abstractmethod
 
 """
 Defines classes for system definition tasks
+- Abstract Lagrangian System;
 - Linear Time Invariant System;
-    TODO: Refactor into abstract class;
 - Non Linear Time Invariant System;
-    TODO: Refactor into abstract class or evauate if necesary at all;
 - Rigid Body State Space System;
-    TODO: Refactor abstract class Lapacian System to be derived form;
-    TODO: Test if bodyRate2EulerRate function is necessery or if can br post processing step;
+- Harmonic Oscilator;
 - Drone (Derived from RigidBodySS)
     TODO: Test if rotationMatrix function is necessery or if can br post processing step;
+
 """
+
+
+#
+class AbstractLagrangianSystem(eqx.Module):
+
+    def __call__(self, t: float, state: jnp.ndarray, controlInput: jnp.ndarray):
+
+        # Splits the state into components
+        generalizedCooordinates, generalizedVelocities = jnp.split(state, 2)
+
+        # Computes resultant forces
+        resultantForce = self.dynamics(t, state, controlInput)
+
+        # Compute the linear and angular acelerations
+        accelerations  = self.acceleration(t, state, resultantForce)
+
+        # Compute the state rate of change
+        dState_dt = jnp.concat([generalizedVelocities, accelerations])
+
+        return dState_dt
+    
+    @abstractmethod
+    def lagrangian(self, t: float, generalizedCooordinates: jnp.ndarray, generalizedVelocities: jnp.ndarray):
+        raise NotImplementedError
+    
+    def acceleration(self, t, state, resultantForces):
+        '''
+        Calculates aceleration based on lagrangian.
+        Ref: Structure and interpretation of classical mechanics Eq. 1.128 (pg. 69)
+        '''
+        generalizedCooordinates, generalizedVelocities = jnp.split(state, 2)
+
+        d1L  = jax.jacfwd(self.lagrangian, argnums=1)(t, generalizedCooordinates, generalizedVelocities) 
+        d2L  = jax.jacfwd(self.lagrangian, argnums=2)
+        d0d2L= jax.jacrev(d2L,  argnums=0)(t, generalizedCooordinates, generalizedVelocities)
+        d1d2L= jax.jacrev(d2L,  argnums=1)(t, generalizedCooordinates, generalizedVelocities)
+        d2d2L= jax.jacrev(d2L,  argnums=2)(t, generalizedCooordinates, generalizedVelocities)
+
+        return jnp.linalg.inv(d2d2L) @ (d1L - d0d2L - d1d2L @ generalizedVelocities + resultantForces)
+    
+    def dynamics(self, t, state, controlInput):
+        generalizedCooordinates, generalizedVelocities = jnp.split(state, 2)
+        return jnp.zeros_like(generalizedCooordinates)
+    
+    def observe(self, t, state):
+        return state
+
 
 # Create a class for Linear Time Invariant systems
 class LTISystem(eqx.Module):
@@ -52,9 +99,72 @@ class NonLTISystem(eqx.Module):
         return LTISystem(A, B, C)
 
 
-# Rigid Body Dynamics using Lagrangian Mechanics in State Space Formulation
-# Ref: Physically Based Modeling Rigid Body Simulation by David Baraff
-class RigidBodySS(eqx.Module):
+# (Legacy) Harmonic Oscialtor Model using Lagrangian Mechanics
+class __HarmonicOscilator(eqx.Module):
+    # Ref: Structure and interpretation of classical mechanics 2.10 
+    mass: float
+    spring: float
+
+    def __call__(self, t, position, velocity):
+        K = 0.5 * self.mass  *  (velocity.T @ velocity)
+        T = 0.5 * self.spring * (position.T @ position) + 9.81 * self.mass * position[2]
+        return K-T
+    
+    @jax.jit
+    def acceleration(self, t, position, velocity):
+        d1L  = jax.jacfwd(self, argnums=1)(t, position, velocity) 
+        d2L  = jax.jacfwd(self, argnums=2)
+        d0d2L= jax.jacrev(d2L,  argnums=0)(t, position, velocity)
+        d1d2L= jax.jacrev(d2L,  argnums=1)(t, position, velocity)
+        d2d2L= jax.jacrev(d2L,  argnums=2)(t, position, velocity)
+        return jnp.linalg.inv(d2d2L) @ (d1L - d0d2L - d1d2L @ velocity )
+
+
+# (Legacy) Rigid Body Dynamics using Lagrangian Mechanics in State Space Formulation
+class __AxisSymetricTopStateSpace(eqx.Module):
+    '''
+    Class for modeling a axissymetric top
+    Ref: Structure and interpretation of classical mechanics 2.10 
+    '''
+    @jax.jit
+    def __call__(self, t, state, args):
+
+        # Splits the state into components
+        # orientation      = state[0:3]
+        angularVelocities = state[3:6]
+    
+        # Compute the linear and angular aceletations
+        accelerations   = self.acceleration(t, state, args)
+
+        # Compute the state rate of change
+        dState_dt = jnp.concat([angularVelocities, accelerations])
+        return dState_dt
+
+    @jax.jit
+    def lagrangian(self, t, generalizedCooordinates, generalizedVelocities):
+        theta, phi, psi          = generalizedCooordinates
+        thetaDot, phiDot, psiDot = generalizedVelocities
+        K = 0.5 * (3.28*10**-4) * (thetaDot**2 + phiDot**2 * jnp.sin(theta)**2) + 0.5 * (6.60*10**-5) * (psiDot + phiDot * jnp.cos(theta))**2
+        T = 0.0456 * jnp.cos(theta)
+        return K-T
+    
+    @jax.jit
+    def acceleration(self, t, state, generalizedForces):
+        '''
+        Ref: Structure and interpretation of classical mechanics Eq. 1.128 (pág. 69)
+        '''
+        generalizedCooordinates = state[0: 3]
+        generalizedVelocities   = state[3: 6]
+        d1L  = jax.jacfwd(self.lagrangian, argnums=1)(t, generalizedCooordinates, generalizedVelocities) 
+        d2L  = jax.jacfwd(self.lagrangian, argnums=2)
+        d0d2L= jax.jacrev(d2L,  argnums=0)(t, generalizedCooordinates, generalizedVelocities)
+        d1d2L= jax.jacrev(d2L,  argnums=1)(t, generalizedCooordinates, generalizedVelocities)
+        d2d2L= jax.jacrev(d2L,  argnums=2)(t, generalizedCooordinates, generalizedVelocities)
+        return jnp.linalg.inv(d2d2L) @ (d1L - d0d2L - d1d2L @ generalizedVelocities + generalizedForces)
+
+
+# (Legacy) Rigid Body Dynamics using Lagrangian Mechanics in State Space Formulation
+class __RigidBodySS(eqx.Module):
     '''
     Class for modeling a rigid body object in a gravitational field in a State Space formulation.
 
@@ -138,8 +248,48 @@ class RigidBodySS(eqx.Module):
         return state
 
 
+# Harmonic Oscialtor Model using Lagrangian Mechanics
+class HarmonicOscilator(AbstractLagrangianSystem):
+    # Ref: Structure and interpretation of classical mechanics 2.10 
+    mass: float
+    spring: float
+
+    def lagrangian(self, t, generalizedCooordinates, generalizedVelocities):
+        K = 0.5 * self.mass  *  (generalizedVelocities.T @ generalizedVelocities)
+        T = 0.5 * self.spring * (generalizedCooordinates.T @ generalizedCooordinates) 
+        return K - T
+
+
+class RigidBody(AbstractLagrangianSystem):
+    mass: float
+    inertia: jnp.ndarray
+    gravity: jnp.ndarray
+
+    def lagrangian(self, t, generalizedCooordinates, generalizedVelocities):
+        coordinates, orientation = jnp.split(generalizedCooordinates, 2)
+        linearVelocities, angularVelocities = jnp.split(generalizedVelocities, 2)
+
+        K = 0.5 * self.mass * (linearVelocities.T @ linearVelocities) + 0.5 * (angularVelocities.T @ self.inertia @ angularVelocities)
+        T = -self.mass * (self.gravity.T @ coordinates)
+        return K - T
+
+    def dynamics(self, t, state, controlInput):
+        return controlInput(t,state)
+    
+
+class AxisSymetricTop(AbstractLagrangianSystem):
+    '''
+    Class for modeling a axissymetric top
+    '''
+    def lagrangian(self, t, generalizedCooordinates, generalizedVelocities):
+        theta,       phi,    psi = generalizedCooordinates
+        thetaDot, phiDot, psiDot = generalizedVelocities
+        K = 0.5 * (3.28*10**-4) * (thetaDot**2 + phiDot**2 * jnp.sin(theta)**2) + 0.5 * (6.60*10**-5) * (psiDot + phiDot * jnp.cos(theta))**2
+        T = 0.0456 * jnp.cos(theta)
+        return K-T
+
 # Derives the drone class from the rigid body class
-class Drone(RigidBodySS):
+class Drone(RigidBody):
 
     propelerTrustPolar  : eqx.Module 
 
@@ -154,6 +304,7 @@ class Drone(RigidBodySS):
         [-1.0, 0.0, 0.0],
         [ 0.0,-1.0, 0.0],
     ])
+    
     # Converts the thrust, pitch, roll and yaw commands into target RPSs for the motors
     motorMixingMatrix = jnp.array([
         [1.0, 1.0, 1.0, 1.0],
