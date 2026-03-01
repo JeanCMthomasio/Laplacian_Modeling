@@ -1,97 +1,25 @@
 # Study of system dynamics modeling through the Euler-Lagrange method
 # By Jean Carlos Matter Thomasio
 
-import jax
+import diffrax as dfx     # https://github.com/patrick-kidger/diffrax
+import equinox as eqx     # https://github.com/patrick-kidger/equinox
+import optimistix as optx # https://docs.kidger.site/optimistix/
+import jax                # https://github.com/jax-ml/jax
 import jax.numpy as jnp
-import equinox as eqx
-import diffrax as dfx
+
 from matplotlib import pyplot as plt
-import time
-from functools import partial
-from os import environ
-from visulization import DroneVisualizer 
-# import aerosandbox as asb
-
-
-# scientific_style = {
-#     # Figure properties
-#     'figure.facecolor': 'white',
-#     'figure.edgecolor': 'white',
-    
-#     # Axes properties
-#     'axes.facecolor': 'white',
-#     'axes.edgecolor': 'black',
-#     'axes.linewidth': 1.0,
-#     'axes.grid': False,
-#     'axes.titlesize': 11,
-#     'axes.labelsize': 10,
-#     'axes.labelcolor': 'black',
-#     'axes.axisbelow': True,
-#     'axes.prop_cycle': plt.cycler('color', ['black', 'black', 'black', 'black']) + 
-#                        plt.cycler('linestyle', ['-', '--', '-.', ':']),
-    
-#     # Grid properties (if enabled)
-#     'grid.color': 'black',
-#     'grid.linestyle': ':',
-#     'grid.linewidth': 0.5,
-#     'grid.alpha': 0.3,
-    
-#     # Line properties
-#     'lines.linewidth': 1.5,
-#     'lines.color': 'black',
-#     'lines.markersize': 6,
-    
-#     # Patch properties
-#     'patch.edgecolor': 'black',
-#     'patch.facecolor': 'white',
-#     'patch.linewidth': 1.0,
-    
-#     # Font properties
-#     'font.family': 'serif',
-#     'font.size': 10,
-#     'text.color': 'black',
-    
-#     # Legend properties
-#     'legend.frameon': True,
-#     'legend.framealpha': 1.0,
-#     'legend.facecolor': 'white',
-#     'legend.edgecolor': 'black',
-#     'legend.fontsize': 9,
-    
-#     # Tick properties
-#     'xtick.color': 'black',
-#     'xtick.labelsize': 9,
-#     'xtick.direction': 'in',
-#     'ytick.color': 'black',
-#     'ytick.labelsize': 9,
-#     'ytick.direction': 'in',
-    
-#     # Savefig properties
-#     'savefig.facecolor': 'white',
-#     'savefig.edgecolor': 'white',
-#     'savefig.dpi': 300,
-# }
-
-# # Apply the style
-# plt.rcParams.update(scientific_style)
 plt.style.use('scientific_bw')
 
+import time
+from functools import partial
+
+from os import environ
 environ['JAX_PLATFORMS'] = 'cpu'
 
-# Euler rotation matrix
-def rotationMatrix(orientationArray):
-    roll, pitch, yaw = orientationArray
-    return  jnp.array([
-                        [jnp.cos(yaw) * jnp.cos(pitch), jnp.cos(yaw) * jnp.sin(pitch) * jnp.sin(roll) - jnp.sin(yaw) * jnp.cos(roll), jnp.cos(yaw) * jnp.sin(pitch) * jnp.cos(roll) + jnp.sin(yaw) * jnp.sin(roll)],
-                        [jnp.sin(yaw) * jnp.cos(pitch), jnp.sin(yaw) * jnp.sin(pitch) * jnp.sin(roll) + jnp.cos(yaw) * jnp.cos(roll), jnp.sin(yaw) * jnp.sin(pitch) * jnp.cos(roll) - jnp.cos(yaw) * jnp.sin(roll)],
-                        [-jnp.sin(pitch), jnp.cos(pitch) * jnp.sin(roll), jnp.cos(pitch) * jnp.cos(roll)]
-                     ])
+from modules.visualization import DroneVisualizer 
+from modules.utilities import rotationMatrix, bodyRate2EulerRate
+from modules.system import
 
-def bodyRate2EulerRate(orientationArray):
-    phi, theta, _ = orientationArray
-    return jnp.array([[1, jnp.sin(phi)*jnp.tan(theta), jnp.cos(phi)*jnp.tan(theta)],
-                      [0,                jnp.cos(phi),               -jnp.sin(phi)],
-                      [0, jnp.sin(phi)/jnp.cos(theta), jnp.cos(phi)/jnp.cos(theta)]])
 
 # Harmonic Oscialtor Model using Lagrangian Mechanics
 # Ref: Structure and interpretation of classical mechanics 2.10 
