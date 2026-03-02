@@ -13,7 +13,7 @@ Defines classes for system control tasks
     OBS: Take care to not break compatibility when working in the Kalman Filters or the Observer Controler;
 """
 
-# Kalman Filter implementation
+# Kalman Filter 
 class KalmanFilter(eqx.Module):
 
     """Continuous-time Kalman Filter
@@ -64,7 +64,7 @@ class KalmanFilter(eqx.Module):
         return (dxdt, dPdt)
 
 
-# Extended Kalman Filter implementation
+# Extended Kalman Filter 
 class ExtendedKalmanFilter(eqx.Module):
 
     """Continuous-time Kalman Filter
@@ -125,7 +125,7 @@ class ExtendedKalmanFilter(eqx.Module):
         return (dx_tildedt, dPodt)
 
 
-# Linear Quadractic Regulator implementation
+# Linear Quadractic Regulator 
 class LinearQuadracticRegulator(eqx.Module):
 
     """ Linear Quadratic Controler
@@ -167,7 +167,7 @@ class LinearQuadracticRegulator(eqx.Module):
 
         (trajectoryInput) = args
 
-        correctedControl, dQdt = self.controlInput(t, state, trajectoryInput.evaluate(t))
+        correctedControl, dQdt = self.controlInput(t, state, trajectoryInput)
 
         # State dynamics 
         dxdt = self.sys(t, x, correctedControl)
@@ -193,12 +193,12 @@ class LinearQuadracticRegulator(eqx.Module):
         Kc = self.invR_kc @ B_orig.T @ Q
         
         # State dynamics (forward in time)
-        correctedControl = self.trimControl - Kc @ (x - trajectoryInput)
+        correctedControl = self.trimControl - Kc @ (x - trajectoryInput.evaluate(t))
 
         return correctedControl, dQdt
     
 
-# Observer Based Controler implementation
+# Observer Based Controler 
 class ObserverBasedControler(eqx.Module):
 
     """Observer based controler
@@ -229,8 +229,8 @@ class ObserverBasedControler(eqx.Module):
 
         observedOutputs, trajectoryInput = args
 
-        controlInput, dQ_controlerdt = self.controler.controlInput(t, (x_tilde, Q_controler), (trajectoryInput.evaluate(t)))
+        controlInput, dQ_controlerdt = self.controler.controlInput(t, (x_tilde, Q_controler), (trajectoryInput))
 
-        dx_tildedt, dP_observerdt = self.observer(t, (x_tilde, P_observer), (observedOutputs.evaluate(t), controlInput.evaluate(t)))
+        dx_tildedt, dP_observerdt = self.observer(t, (x_tilde, P_observer), (observedOutputs, controlInput))
 
         return (dx_tildedt, dP_observerdt, dQ_controlerdt)
