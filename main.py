@@ -234,34 +234,6 @@ def droneSimulation():
 
 # droneSimulation()
 
-# Constrained rigid body dynamics
-# Ref: Physically Based Modeling: Principles and Practice / Constrained Dynamics (Andrew Witkin)
-class ConstrainedRigidBodySS(RigidBody):
-
-    def constrains(self, t, generalizedCooordinates):
-        linearCoordinates = generalizedCooordinates[0:3]
-        angularCoordinates= generalizedCooordinates[3:6]
-
-        linearConstraint  = jnp.dot(linearCoordinates, linearCoordinates) - 1
-
-        return jnp.concat([jnp.array([linearConstraint])])
-    
-    def constrainAccelerations(self, t, state, accelerations):
-        '''
-        Computes forces due to the geometric constrains imposed
-        '''
-        generalizedCooordinates = state[0: 6]
-        generalizedVelocities   = state[6:12]
-    
-        # Jacobian of the constrains
-        dCdx    = jax.jacobian(self.constrains, argnums=1)(t, generalizedCooordinates)
-        dCDotdx = jax.jacobian(jax.jacfwd(self.constrains, argnums=0), argnums=1)(t, generalizedCooordinates)
-        
-        A = jnp.linalg.inv(dCdx @ dCdx.T)
-
-        b = -dCDotdx @ generalizedVelocities - dCdx @  accelerations
-
-        return accelerations + dCdx.T @ A @ b
 
 # Tests implementation of constrained simulation
 def ConstrainedSimulation():

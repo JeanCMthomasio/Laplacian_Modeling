@@ -7,7 +7,7 @@ from typing import List, Tuple
 from matplotlib import pyplot as plt
 
 # DroneVisualizer for animating a drone along a trajectory
-class DroneVisualizer:
+class TrajectoryAnalyser:
     """
     DroneVisualizer for animating a drone along a trajectory.
 
@@ -302,6 +302,6 @@ def __testeVisualizar():
         yaw   = t / 50
         trajectory.append([x, y, z, pitch, roll, yaw])
 
-    vis = DroneVisualizer(trajectory, stl_path='static/drone.stl')
+    vis = TrajectoryAnalyser(trajectory, stl_path='static/drone.stl')
 
     vis.run()
