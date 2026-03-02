@@ -16,9 +16,9 @@ from functools import partial
 from os import environ
 environ['JAX_PLATFORMS'] = 'cpu'
 
-from modules.visualization import DroneVisualizer 
+from modules.visualization import TrajectoryAnalyser 
 from modules.utilities import rotationMatrix, bodyRate2EulerRate
-from modules.system import AxisSymetricTop, HarmonicOscilator, RigidBody
+from modules.system import AxisSymetricTop, HarmonicOscilator, RigidBody, Drone
 
 
 # Teste harmonic system
@@ -172,15 +172,71 @@ def unbalancedPropeler():
 
     teste = xs.ys.at[:,5].set(xs.ys[:,5] % (2*jnp.pi))
         
-    vis = DroneVisualizer(trajectory = [(jnp.block([teste[:,:]])).tolist()], labels= ['x', 'y', 'z', 'u', 'v', 'w'], timeSpan=timeSpan, stl_path='static/propeler.stl', update_interval=dt)
+    vis = TrajectoryAnalyser(trajectory = [(jnp.block([teste[:,:]])).tolist()], labels= ['x', 'y', 'z', 'u', 'v', 'w'], timeSpan=timeSpan, stl_path='static/propeler.stl', update_interval=dt)
 
     vis.run()
    
 # unbalancedPropeler()
 
+# Tests Drone Class
+def droneSimulation():
+    '''
+    Evaluates the RigidBodySS class by investigating the intermediate Axis theorem
+    '''    
+
+    propelerTrustPolarInterpolator  = dfx.LinearInterpolation(ts = jnp.linspace(-0.1,   1, 10), 
+                                                              ys = jnp.linspace( 0.0, 0.0, 10))
+
+    propelerTorquePolarInterpolator = dfx.LinearInterpolation(ts = jnp.linspace(-0.1,   1, 10), 
+                                                              ys = jnp.linspace( 0.0, 0.0, 10))
+
+    drone = Drone(mass = 1.0,
+                  inertia= jnp.array([[10E13, 0.0, 0.0],
+                                      [0.0, 10E13, 0.0], 
+                                      [0.0, 0.0, 10E13]]),
+                  gravity=jnp.array([0.0, 0.0, 10.0]),
+                  propelerTrustPolar=propelerTrustPolarInterpolator,
+                  propelerTorquePolar=propelerTorquePolarInterpolator)
+
+    initPosition   = jnp.array([  0.0,  0.0, 0.0])
+    initOrienttion = jnp.array([  0.0,  0.0, 0.0])
+    initLinVelocity= jnp.array([  0.0,  0.0, 0.0])
+    initAngVelocity= jnp.array([  0.0,  0.0, 0.0])
+    initState = jnp.concat([initPosition, initOrienttion, initLinVelocity, initAngVelocity])
+    
+    dt = 0.01
+    t0 = 0.0
+    tf = 10.0
+    timeSpan = jnp.arange(t0, tf,dt)
+
+    inputInterp = dfx.LinearInterpolation( ts=timeSpan, ys=jnp.zeros((len(timeSpan), 4)) + 1.0)
+    
+    print(inputInterp.evaluate(0))
+    print(drone(t=0.0, state= initState, controlInput = inputInterp))
+
+
+    xs = dfx.diffeqsolve(dfx.ODETerm(drone), 
+                        solver = dfx.Dopri5(), 
+                        stepsize_controller = dfx.PIDController(atol=10**(-6), rtol=10**(-6)), 
+                        t0 = t0, 
+                        t1 = tf, 
+                        dt0 = dt,
+                        saveat= dfx.SaveAt(ts=timeSpan),
+                        y0 = initState, 
+                        args = (inputInterp))
+    
+
+    # teste = xs.ys.at[:,5].set(xs.ys[:,5] % (2*jnp.pi))
+        
+    vis = TrajectoryAnalyser(trajectory = xs.ys.tolist(), labels= ['x', 'y', 'z', 'u', 'v', 'w'], timeSpan=timeSpan, stl_path='static/propeler.stl', update_interval=dt)
+
+    vis.run()
+
+# droneSimulation()
+
 # Constrained rigid body dynamics
 # Ref: Physically Based Modeling: Principles and Practice / Constrained Dynamics (Andrew Witkin)
-class ConstrainedRigidBody(RigidBody):
+class ConstrainedRigidBodySS(RigidBody):
 
     def constrains(self, t, generalizedCooordinates):
         linearCoordinates = generalizedCooordinates[0:3]
@@ -209,7 +265,7 @@ class ConstrainedRigidBody(RigidBody):
 
 # Tests implementation of constrained simulation
 def ConstrainedSimulation():
-    body = ConstrainedRigidBody(mass = 1.0,
+    body = ConstrainedRigidBodySS(mass = 1.0,
                                   inertia= jnp.array([[1000.0, 0.0, 0.0],[0.0, 100.0, 0.0], [0.0, 0.0, 10.0]]))
     
     initPosition   = jnp.array([  0.0,  0.0, 0.0])
