@@ -18,7 +18,7 @@ environ['JAX_PLATFORMS'] = 'cpu'
 
 from modules.visualization import TrajectoryAnalyser 
 from modules.utilities import rotationMatrix, bodyRate2EulerRate
-from modules.system import AxisSymetricTop, HarmonicOscilator, RigidBody, Drone
+from modules.system import AxisSymetricTop, HarmonicOscilator, RigidBody, Drone, DoublePendulum
 
 
 # Teste harmonic system
@@ -55,6 +55,7 @@ def simulateHarmonic():
     plt.show()
 
 # simulateHarmonic()
+
 
 # Teste axisismetic top
 def simulateAxisSymetricTop():
@@ -115,6 +116,7 @@ def simulateAxisSymetricTop():
     plt.show()
 
 # simulateAxisSymetricTop()
+
 
 def unbalancedPropeler():
     '''
@@ -178,6 +180,7 @@ def unbalancedPropeler():
    
 # unbalancedPropeler()
 
+
 # Tests Drone Class
 def droneSimulation():
     '''
@@ -237,66 +240,104 @@ def droneSimulation():
 
 # Tests implementation of constrained simulation
 def ConstrainedSimulation():
-    body = ConstrainedRigidBodySS(mass = 1.0,
-                                  inertia= jnp.array([[1000.0, 0.0, 0.0],[0.0, 100.0, 0.0], [0.0, 0.0, 10.0]]))
-    
-    initPosition   = jnp.array([  0.0,  0.0, 0.0])
-    initOrienttion = jnp.array([  0.0,  0.0, 0.0])
-    initLinVelocity= jnp.array([  0.0,  0.0, 0.0])
-    initAngVelocity= jnp.array([  0.0,  0.0, 0.0])
-    initState = jnp.concat([initPosition, initOrienttion, initLinVelocity, initAngVelocity])
 
-    def noForce(t, state):
-        generalizedCooordinates = state[0: 6]
-        generalizedVelocities   = state[6:12]
-        # return -generalizedVelocities
-        return jnp.zeros_like(generalizedCooordinates)
+    body = DoublePendulum()
     
+    initPosition   = jnp.array([  1.0,  0.0, 0.0, 0.0])
+    initLinVelocity= jnp.array([  0.0,  0.0, 0.0, 0.0])
+    initState = jnp.concat([initPosition, initLinVelocity])
     
-    dt = 0.01
+    dt = 0.001
     t0 = 0.0
-    tf = 10.0
+    tf = 1.0
     timeSpan = jnp.arange(t0, tf,dt)
+
 
     xs = dfx.diffeqsolve(dfx.ODETerm(body), 
                         solver = dfx.Dopri5(), 
-                        stepsize_controller = dfx.ConstantStepSize(),#dfx.PIDController(atol=10**(-6), rtol=10**(-6)), 
+                        stepsize_controller =  dfx.PIDController(atol=10**(-6), rtol=10**(-6)), 
                         t0 = t0, 
                         t1 = tf, 
                         dt0 = dt,
                         saveat= dfx.SaveAt(ts=timeSpan),
                         y0 = initState, 
-                        args = (noForce),
+                        args = (None),
                         max_steps=100_000)
-    
 
-    print(xs.ys)
-    
-
-    plt.plot(timeSpan, xs.ys[:,0], label="x")
-    plt.plot(timeSpan, xs.ys[:,1], label="y")
-    plt.plot(timeSpan, xs.ys[:,2], label="z")
-    plt.title("Euler Angle Rates")
-    plt.xlabel("Time (s)")
-    plt.ylabel("Euler Rates (rad/s)")
-    plt.grid()
+    plt.plot(timeSpan, jnp.sqrt(xs.ys[:,0]**2 + xs.ys[:,1]**2) -1, label = 'error')
+    plt.title("Position")
+    plt.xlabel("X")
+    plt.ylabel("Y")
     plt.legend()
+    plt.grid()
     plt.show()
 
 
-    # Plots the Euler Angle Rates
-    rotVel = xs.ys[:,9:12]
-    orientation = xs.ys[:,3:6]
-    omega = jax.vmap(lambda rot, orientation: bodyRate2EulerRate(orientation) @ rot)(rotVel, orientation)
-    
-    # plt.plot(timeSpan, omega[:,0], label="thetaDot")
-    # plt.plot(timeSpan, omega[:,1], label="phiDot")
-    # plt.plot(timeSpan, omega[:,2], label="psiDOt")
-    # plt.title("Euler Angle Rates")
-    # plt.xlabel("Time (s)")
-    # plt.ylabel("Euler Rates (rad/s)")
-    # plt.grid()
-    # plt.legend()
-    # plt.show()
+def AnimateDoublePendulum():
+    '''Animate the double pendulum trajectory with matplotlib.'''
+    from matplotlib.animation import FuncAnimation
+
+    body = DoublePendulum()
+
+    initPosition   = jnp.array([  1.0,  0.0, 1.0, -1.0])
+    initLinVelocity= jnp.array([  0.0,  0.0, 1.0,  0.0])
+    initState = jnp.concat([initPosition, initLinVelocity])
+
+    dt = 0.001
+    t0 = 0.0
+    tf = 10.0
+    timeSpan = jnp.arange(t0, tf, dt)
+
+    xs = dfx.diffeqsolve(dfx.ODETerm(body),
+                        solver = dfx.Dopri5(),
+                        stepsize_controller = dfx.PIDController(atol=10**(-6), rtol=10**(-6)),
+                        t0 = t0,
+                        t1 = tf,
+                        dt0 = dt,
+                        saveat = dfx.SaveAt(ts=timeSpan),
+                        y0 = initState,
+                        args = (None),
+                        max_steps=100_000)
+
+    # Extract trajectory
+    trajectory = xs.ys  # shape: (timesteps, 4)
+
+    # Create figure and axis
+    fig, ax = plt.subplots(figsize=(8, 8))
+    ax.set_xlim(-2.5, 2.5)
+    ax.set_ylim(-2.5, 0.5)
+    ax.set_aspect('equal')
+    ax.grid(True, alpha=0.3)
+    ax.set_xlabel('X')
+    ax.set_ylabel('Y')
+    ax.set_title('Double Pendulum Animation')
+
+    # Initialize plot elements
+    line, = ax.plot([], [], 'o-', lw=2, markersize=8, color='steelblue', label='Links')
+    pivot, = ax.plot([0], [0], 'ko', markersize=10, label='Pivot')
+    time_text = ax.text(0.02, 0.95, '', transform=ax.transAxes, fontsize=10)
+    ax.legend(loc='upper right')
+
+    def animate(frame):
+        '''Update function for animation.'''
+        # Extract only positions (first 4 values: x1, y1, x2, y2)
+        x1, y1, x2, y2 = trajectory[frame, :4]
+
+        # Draw links: pivot -> mass1 -> mass2
+        line.set_data([0, float(x1), float(x2)], [0, float(y1), float(y2)])
+
+        # Update time display
+        time_text.set_text(f'Time: {timeSpan[frame]:.2f}s')
+
+        return (line, time_text)  # Only return updated artists
+
+    # Create animation (skip frames for speed)
+    skip = 10  # Show every 10th frame
+    frames_to_show = range(0, len(trajectory), skip)
+    anim = FuncAnimation(fig, animate, frames=frames_to_show, interval=10, blit=True, repeat=True)
+
+    plt.show()
+
 
 # ConstrainedSimulation()
+AnimateDoublePendulum()

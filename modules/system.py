@@ -248,49 +248,8 @@ class __RigidBodySS(eqx.Module):
         return state
 
 
-# Harmonic Oscialtor Model using Lagrangian Mechanics
-class HarmonicOscilator(AbstractLagrangianSystem):
-    # Ref: Structure and interpretation of classical mechanics 2.10 
-    mass: float
-    spring: float
-
-    def lagrangian(self, t, generalizedCooordinates, generalizedVelocities):
-        K = 0.5 * self.mass  *  (generalizedVelocities.T @ generalizedVelocities)
-        T = 0.5 * self.spring * (generalizedCooordinates.T @ generalizedCooordinates) 
-        return K - T
-
-
-# Rigid body implementation
-class RigidBody(AbstractLagrangianSystem):
-    mass: float
-    inertia: jnp.ndarray
-    gravity: jnp.ndarray
-
-    def lagrangian(self, t, generalizedCooordinates, generalizedVelocities):
-        coordinates, orientation = jnp.split(generalizedCooordinates, 2)
-        linearVelocities, angularVelocities = jnp.split(generalizedVelocities, 2)
-
-        K = 0.5 * self.mass * (linearVelocities.T @ linearVelocities) + 0.5 * (angularVelocities.T @ self.inertia @ angularVelocities)
-        T = -self.mass * (self.gravity.T @ coordinates)
-        return K - T
-
-    def dynamics(self, t, state, controlInput):
-        return controlInput(t,state)
-    
-
-class AxisSymetricTop(AbstractLagrangianSystem):
-    '''
-    Class for modeling a axissymetric top
-    '''
-    def lagrangian(self, t, generalizedCooordinates, generalizedVelocities):
-        theta,       phi,    psi = generalizedCooordinates
-        thetaDot, phiDot, psiDot = generalizedVelocities
-        K = 0.5 * (3.28*10**-4) * (thetaDot**2 + phiDot**2 * jnp.sin(theta)**2) + 0.5 * (6.60*10**-5) * (psiDot + phiDot * jnp.cos(theta))**2
-        T = 0.0456 * jnp.cos(theta)
-        return K-T
-
 # Derives the drone class from the rigid body class
-class __Drone(RigidBody):
+class __Drone(__RigidBodySS):
 
     propelerTrustPolar  : eqx.Module 
 
@@ -376,6 +335,47 @@ class __Drone(RigidBody):
         # Concatenate and returns resultants
         return jnp.concatenate([resultantThrust, resultantTorque])
 
+
+# Harmonic Oscialtor Model using Lagrangian Mechanics
+class HarmonicOscilator(AbstractLagrangianSystem):
+    # Ref: Structure and interpretation of classical mechanics 2.10 
+    mass: float
+    spring: float
+
+    def lagrangian(self, t, generalizedCooordinates, generalizedVelocities):
+        K = 0.5 * self.mass  *  (generalizedVelocities.T @ generalizedVelocities)
+        T = 0.5 * self.spring * (generalizedCooordinates.T @ generalizedCooordinates) 
+        return K - T
+
+
+# Rigid body implementation
+class RigidBody(AbstractLagrangianSystem):
+    mass: float
+    inertia: jnp.ndarray
+    gravity: jnp.ndarray
+
+    def lagrangian(self, t, generalizedCooordinates, generalizedVelocities):
+        coordinates, orientation = jnp.split(generalizedCooordinates, 2)
+        linearVelocities, angularVelocities = jnp.split(generalizedVelocities, 2)
+
+        K = 0.5 * self.mass * (linearVelocities.T @ linearVelocities) + 0.5 * (angularVelocities.T @ self.inertia @ angularVelocities)
+        T = -self.mass * (self.gravity.T @ coordinates)
+        return K - T
+
+    def dynamics(self, t, state, controlInput):
+        return controlInput(t,state)
+    
+
+class AxisSymetricTop(AbstractLagrangianSystem):
+    '''
+    Class for modeling a axissymetric top
+    '''
+    def lagrangian(self, t, generalizedCooordinates, generalizedVelocities):
+        theta,       phi,    psi = generalizedCooordinates
+        thetaDot, phiDot, psiDot = generalizedVelocities
+        K = 0.5 * (3.28*10**-4) * (thetaDot**2 + phiDot**2 * jnp.sin(theta)**2) + 0.5 * (6.60*10**-5) * (psiDot + phiDot * jnp.cos(theta))**2
+        T = 0.0456 * jnp.cos(theta)
+        return K-T
 
 # Derives the drone class from the Abstract Lagrangian Class
 class Drone(AbstractLagrangianSystem):
@@ -476,31 +476,160 @@ class Drone(AbstractLagrangianSystem):
         return jnp.concatenate([resultantThrust, resultantTorque])
 
 
-# Constrained rigid body dynamics
+# Constrained Lagrangian systems
 # Ref: Physically Based Modeling: Principles and Practice / Constrained Dynamics (Andrew Witkin)
-class ConstrainedRigidBodySS(RigidBody):
+class ConstrainedLagrangianSystem(AbstractLagrangianSystem):
+    '''
+    A Lagrangian system with holonomic constraints.
 
-    def constrains(self, t, generalizedCooordinates):
-        linearCoordinates = generalizedCooordinates[0:3]
-        angularCoordinates= generalizedCooordinates[3:6]
+    The constraint forces enforce: C(q) = 0
+    Override the constraint() method in subclasses to define constraints.
+    '''
 
-        linearConstraint  = jnp.dot(linearCoordinates, linearCoordinates) - 1
+    constraintJacobian: callable = eqx.field(static=True, default=None)  # Precomputed Jacobian of constraint
+    constraintHessian: callable = eqx.field(static=True, default=None)   # Precomputed Hessian of constraint
+    lagrangianHessian: callable = eqx.field(static=True, default=None)   # Precomputed Hessian of Lagrangian w.r.t. velocities
 
-        return jnp.concat([jnp.array([linearConstraint])])
-    
-    def constrainAccelerations(self, t, state, accelerations):
+    def constraint(self, q):
+        '''Holonomic constraint C(q) = 0. Override in subclasses with constraints.'''
+        return jnp.array([])  # Default: no constraints
+
+    def __post_init__(self):
+        '''Initialize precomputed derivative functions.'''
+        # Precompute Jacobian and Hessian of constraint
+        object.__setattr__(self, 'constraintJacobian', jax.jacobian(self.constraint))
+        object.__setattr__(self, 'constraintHessian', jax.hessian(self.constraint))
+
+        # Precompute Hessian of Lagrangian w.r.t. velocities (argnums=2)
+        object.__setattr__(self, 'lagrangianHessian', jax.hessian(self.lagrangian, argnums=2))
+
+    def constraintForces(self, t, state, externalForces):
         '''
-        Computes forces due to the geometric constrains imposed
+        Computes constraint forces using Lagrange multipliers (Witkin method).
+        Ref: Witkin, Constrained Dynamics, Eq. 11
+
+        Args:
+            t: time
+            state: [generalizedCoordinates | generalizedVelocities]
+            externalForces: external generalized forces Q
+
+        Returns:
+            constraint forces Q̂
         '''
-        generalizedCooordinates = state[0: 6]
-        generalizedVelocities   = state[6:12]
-    
-        # Jacobian of the constrains
-        dCdx    = jax.jacobian(self.constrains, argnums=1)(t, generalizedCooordinates)
-        dCDotdx = jax.jacobian(jax.jacfwd(self.constrains, argnums=0), argnums=1)(t, generalizedCooordinates)
-        
-        A = jnp.linalg.inv(dCdx @ dCdx.T)
+        generalizedCoordinates, generalizedVelocities = jnp.split(state, 2)
 
-        b = -dCDotdx @ generalizedVelocities - dCdx @  accelerations
+        if self.constraint is None:
+            return jnp.zeros_like(generalizedCoordinates)
 
-        return accelerations + dCdx.T @ A @ b
+        # Compute constraint value and Jacobian (using precomputed functions)
+        C = self.constraint(generalizedCoordinates)
+        J = self.constraintJacobian(generalizedCoordinates)
+
+        # Time derivative of Jacobian: J̇ = (∂²C/∂q²) @ v
+        H = self.constraintHessian(generalizedCoordinates)
+        Jdot = jnp.einsum('ijk,k->ij', H, generalizedVelocities)
+
+        # Time derivative of constraint: Ċ = J @ v
+        Cdot = J @ generalizedVelocities
+
+        # Compute W (inverse of generalized mass matrix from Lagrangian)
+        # For a Lagrangian system: W = inv(∂²L/∂v²)
+        W_inv = self.lagrangianHessian(t, generalizedCoordinates, generalizedVelocities)
+        W = jnp.linalg.inv(W_inv)
+
+        # Feedback parameters for constraint stabilization
+        ks, kd = 1_000_000.0, 1_000.0
+
+        # Right-hand side: -J̇q̇ - JWQ - ks*C - kd*Ċ
+        rhs = -Jdot @ generalizedVelocities - J @ W @ externalForces - ks * C - kd * Cdot
+        matrix = J @ W @ J.T
+
+        # Use direct solve (could use iterative solver for large systems)
+        lambda_mult = jnp.linalg.solve(matrix, rhs)
+
+        # Constraint force: Q̂ = J^T λ
+        constraintForce = J.T @ lambda_mult
+
+        return constraintForce
+
+    def dynamics(self, t, state, controlInput):
+        '''
+        Computes total generalized forces: control forces + constraint forces.
+
+        Args:
+            t: time
+            state: [generalizedCoordinates | generalizedVelocities]
+            controlInput: control input (callable or array, can be None)
+
+        Returns:
+            total generalized forces
+        '''
+        generalizedCoordinates, generalizedVelocities = jnp.split(state, 2)
+
+        # Get control forces (if provided)
+        if controlInput is not None:
+            if callable(controlInput):
+                externalForces = controlInput(t, state)
+            else:
+                externalForces = controlInput
+        else:
+            externalForces = jnp.zeros_like(generalizedCoordinates)
+
+        # Compute constraint forces
+        constraintForces = self.constraintForces(t, state, externalForces)
+
+        # Return total generalized forces
+        return externalForces + constraintForces
+
+
+# Example: Double Pendulum in Cartesian coordinates with constraints
+class DoublePendulum(ConstrainedLagrangianSystem):
+    '''
+    2D double pendulum using Cartesian coordinates with distance constraints.
+
+    Generalized coordinates: q = [x1, y1, x2, y2] (Cartesian positions of masses)
+    Constraints:
+        C1: x1² + y1² - L1² = 0 (first mass constrained to distance L1 from origin)
+        C2: (x2-x1)² + (y2-y1)² - L2² = 0 (second mass constrained to distance L2 from first)
+
+    This demonstrates the ConstrainedLagrangianSystem by enforcing rigid link
+    constraints through Lagrange multipliers instead of using minimal coordinates.
+    '''
+
+    m1: float = 1.0    # Mass of first pendulum
+    m2: float = 1.0    # Mass of second pendulum
+    L1: float = 1.0    # Length of first link
+    L2: float = 1.0    # Length of second link
+    g: float = 9.81    # Gravitational acceleration
+
+    def lagrangian(self, t, q, v):
+        '''
+        Lagrangian L = K - V
+        q = [x1, y1, x2, y2]
+        v = [ẋ1, ẏ1, ẋ2, ẏ2]
+        '''
+        x1, y1, x2, y2 = q
+        vx1, vy1, vx2, vy2 = v
+
+        # Kinetic energy
+        KE = 0.5 * self.m1 * (vx1**2 + vy1**2) + 0.5 * self.m2 * (vx2**2 + vy2**2)
+
+        # Potential energy (y-axis points upward, gravitational PE = m*g*y)
+        PE = self.m1 * self.g * y1 + self.m2 * self.g * y2
+
+        return KE - PE
+
+    def constraint(self, q):
+        '''
+        Constraint functions C(q) = 0
+        Returns vector of constraint violations
+        '''
+        x1, y1, x2, y2 = q
+
+        # Constraint 1: first mass is at distance L1 from origin
+        C1 = x1**2 + y1**2 - self.L1**2
+
+        # Constraint 2: second mass is at distance L2 from first mass
+        C2 = (x2 - x1)**2 + (y2 - y1)**2 - self.L2**2
+
+        return jnp.array([C1, C2])
