@@ -29,6 +29,20 @@ from abc import abstractmethod
 from .utilities import bodyRate2EulerRate, rotationMatrix
 
 
+def evaluateControl(controlInput, t):
+    '''
+    Resolves a control input to an array at time t.
+
+    Accepts a diffrax interpolator, a plain array already evaluated by a regulator,
+    or None (treated as no command).
+    '''
+    if controlInput is None:
+        return None
+    if hasattr(controlInput, 'evaluate'):
+        return controlInput.evaluate(t)
+    return controlInput
+
+
 class AbstractLagrangianSystem(eqx.Module):
 
     def __call__(self, t: float, state: jnp.ndarray, controlInput: jnp.ndarray):
@@ -412,7 +426,7 @@ class Drone(AbstractLagrangianSystem):
     ])
 
     # Converts the thrust, pitch, roll and yaw commands into target RPSs for the motors
-    motorMixingMatrix = jnp.array([
+    motorMixingMatrix: jnp.ndarray = jnp.array([
         [1.0, 1.0, 1.0, 1.0],
         [1.0,-1.0, 1.0,-1.0],
         [1.0,-1.0,-1.0, 1.0],
@@ -420,11 +434,11 @@ class Drone(AbstractLagrangianSystem):
     ])
 
     # Propellers characteristics
-    propellerDiameters = jnp.array([1.0, 1.0, 1.0, 1.0])
+    propellerDiameters: jnp.ndarray = jnp.array([1.0, 1.0, 1.0, 1.0])
 
-    motorOrientation  = jnp.array([[0.0, 0.0, 1.0] for _ in propellerDiameters])
+    motorOrientation: jnp.ndarray = jnp.array([[0.0, 0.0, 1.0] for _ in range(4)])
 
-    motorRotationDirection = jnp.array([[1.0], [-1.0], [1.0], [-1.0]])
+    motorRotationDirection: jnp.ndarray = jnp.array([[1.0], [-1.0], [1.0], [-1.0]])
 
     # Lagrangian definition for a rigid body
     def lagrangian(self, t, generalizedCoordinates, generalizedVelocities):
@@ -458,8 +472,10 @@ class Drone(AbstractLagrangianSystem):
         linearVelocities  = state[6:9]
         angularVelocities = state[9:12]
 
-        # Evaluate target RPSs in the 
-        propellerRotationSpeeds = self.motorMixingMatrix @ controlInput.evaluate(t)
+        # Evaluate target RPSs for the motors. The command may arrive either as an
+        # interpolator replayed over time or as an instantaneous vector produced by a
+        # regulator, so it is resolved here rather than at the call site.
+        propellerRotationSpeeds = self.motorMixingMatrix @ evaluateControl(controlInput, t)
 
         # v_engine = V + omega x r
         engineFlowSpeedVector = linearVelocities + jnp.linalg.cross(angularVelocities, self.motorPositions)

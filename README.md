@@ -64,7 +64,7 @@ python main.py <simulation>
 | `harmonic` | 3D harmonic oscillator checked against the analytic solution |
 | `top` | Axis-symmetric top reproducing SICM figures 2.5 - 2.7 |
 | `propeller` | Unbalanced rigid body demonstrating the intermediate axis theorem |
-| `drone` | Quadrotor with propeller thrust/torque polars |
+| `drone` | Quadrotor tracking a keyframe trajectory under LQR control |
 | `constraint` | Double pendulum energy drift under constraint stabilization |
 | `pendulum` | Animated double pendulum in Cartesian coordinates |
 
@@ -108,6 +108,29 @@ feedback terms `ks`, `kd` stabilizing constraint drift.
 latter linearizing the system with JAX jacobians at each step. `LinearQuadraticRegulator`
 integrates the Riccati equation forward in time. `ObserverBasedController` composes the
 two. Throughout this module, `Q` and `R` are covariance matrices rather than root factors.
+
+The regulator is itself a diffrax term whose state is the pair
+`(systemState, riccatiMatrix)`, so closing the loop means integrating the vehicle and the
+Riccati equation together:
+
+```python
+regulator = LinearQuadraticRegulator(drone, Q_kc, R_kc, trimControl)
+solution  = dfx.diffeqsolve(dfx.ODETerm(regulator), ...,
+                            y0=(initState, jnp.zeros((12, 12))),
+                            args=referenceInterpolator)
+```
+
+It re-linearizes about the current state at every step rather than once about trim, and
+the Riccati matrix is integrated forward from zero using the dual of the Kalman covariance
+flow, converging on the stabilizing solution as the simulation runs. The gain therefore
+starts at zero, so the vehicle holds trim for the first instants. Being a pure
+proportional state-feedback law, it leaves a small steady-state offset; the `drone`
+example settles roughly 0.05 m from its reference.
+
+The reference itself comes from `KeyframeTrajectory.sample()`, which returns
+`[x, y, z, roll, pitch, yaw]` followed by their time derivatives — exactly the drone's
+twelve-element state, so it can be wrapped in a `dfx.LinearInterpolation` and fed straight
+to the regulator.
 
 ### Visualization (`modules/visualization.py`)
 

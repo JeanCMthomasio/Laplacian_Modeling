@@ -17,8 +17,9 @@ import jax.numpy as jnp
 
 from matplotlib import pyplot as plt
 
-from modules.visualization import TrajectoryAnalyser
-from modules.utilities import bodyRate2EulerRate
+from modules.visualization import TrajectoryAnalyser, Keyframe, KeyframeTrajectory
+from modules.utilities import bodyRate2EulerRate, computeTrim
+from modules.control import LinearQuadraticRegulator
 from modules.system import AxisSymmetricTop, HarmonicOscillator, RigidBody, Drone, DoublePendulum
 
 # The plot style ships with the repository, so it works from a fresh clone.
@@ -200,50 +201,130 @@ def unbalancedPropeller():
    
 
 
-# Tests Drone Class
+# Drone tracking a keyframe trajectory under the linear quadratic regulator
 def droneSimulation():
     '''
-    Evaluates the Drone class under a constant four-motor command.
+    Flies the Drone along a reference path built with KeyframeTrajectory, closing
+    the loop with the LinearQuadraticRegulator.
+
+    The regulator linearizes the drone about the current state at every solver
+    step and integrates the dual Riccati equation forward in time alongside the
+    vehicle state, so the solver state is the pair (droneState, riccatiMatrix).
+
+    Shows a matplotlib tracking comparison first; closing it starts the 3D viewer.
     '''
+    GRAVITY  = 9.81
+    mass     = 1.0    # kg
+    armLength= 0.25   # m, motor distance from the centre of mass
+    diameter = 0.24   # m, propeller diameter
 
-    propellerThrustPolarInterpolator  = dfx.LinearInterpolation(ts = jnp.linspace(-0.1,   1, 10), 
-                                                              ys = jnp.linspace( 0.0, 0.0, 10))
+    # Thrust and torque coefficients falling off with advance ratio J, in the shape
+    # the UIUC propeller database reports them. Clipped so a propeller never produces
+    # negative thrust once the inflow outruns the blade.
+    advanceRatio      = jnp.linspace(-0.1, 1.0, 12)
+    thrustCoefficient = jnp.clip(0.1050 - 0.130*advanceRatio, 0.0, None)
+    torqueCoefficient = jnp.clip(0.0085 - 0.006*advanceRatio, 0.0, None)
 
-    propellerTorquePolarInterpolator = dfx.LinearInterpolation(ts = jnp.linspace(-0.1,   1, 10), 
-                                                              ys = jnp.linspace( 0.0, 0.0, 10))
+    drone = Drone(mass = mass,
+                  inertia = jnp.diag(jnp.array([0.011, 0.011, 0.021])),
+                  gravity = jnp.array([0.0, 0.0, -GRAVITY]),
+                  propellerThrustPolar = dfx.LinearInterpolation(ts=advanceRatio, ys=thrustCoefficient),
+                  propellerTorquePolar = dfx.LinearInterpolation(ts=advanceRatio, ys=torqueCoefficient),
+                  motorPositions = jnp.array([[ armLength, 0.0, 0.0],
+                                              [ 0.0,  armLength, 0.0],
+                                              [-armLength, 0.0, 0.0],
+                                              [ 0.0, -armLength, 0.0]]),
+                  propellerDiameters = jnp.full((4,), diameter))
 
-    drone = Drone(mass = 1.0,
-                  inertia= jnp.array([[10E13, 0.0, 0.0],
-                                      [0.0, 10E13, 0.0], 
-                                      [0.0, 0.0, 10E13]]),
-                  gravity=jnp.array([0.0, 0.0, 10.0]),
-                  propellerThrustPolar=propellerThrustPolarInterpolator,
-                  propellerTorquePolar=propellerTorquePolarInterpolator)
+    # Hover trim: the command that drives every acceleration to zero at rest.
+    hoverState  = jnp.zeros(12)
+    trimControl = computeTrim(drone, 0.0, hoverState, jnp.array([70.0, 0.0, 0.0, 0.0]))
+    print(f"Hover trim: {trimControl[0]:.1f} rev/s per motor")
 
-    initPosition   = jnp.array([  0.0,  0.0, 0.0])
-    initOrientation = jnp.array([  0.0,  0.0, 0.0])
-    initLinVelocity= jnp.array([  0.0,  0.0, 0.0])
-    initAngVelocity= jnp.array([  0.0,  0.0, 0.0])
-    initState = jnp.concat([initPosition, initOrientation, initLinVelocity, initAngVelocity])
-    
-    dt = 0.01
+    # Reference path: climb to 2 m, fly two sides of a square, return to the start.
+    keyframes = [
+        Keyframe( 0.0, jnp.array([0.0, 0.0, 0.0]), jnp.zeros(3)),
+        Keyframe( 4.0, jnp.array([0.0, 0.0, 2.0]), jnp.zeros(3)),
+        Keyframe( 8.0, jnp.array([3.0, 0.0, 2.0]), jnp.zeros(3)),
+        Keyframe(12.0, jnp.array([3.0, 3.0, 2.0]), jnp.zeros(3)),
+        Keyframe(16.0, jnp.array([0.0, 0.0, 2.0]), jnp.zeros(3)),
+    ]
+
+    dt = 0.02
     t0 = 0.0
-    tf = 10.0
-    timeSpan = jnp.arange(t0, tf,dt)
+    tf = 16.0
+    timeSpan = jnp.arange(t0, tf, dt)
 
-    inputInterp = dfx.LinearInterpolation( ts=timeSpan, ys=jnp.zeros((len(timeSpan), 4)) + 1.0)
+    # sample() returns [x, y, z, roll, pitch, yaw] followed by their time derivatives,
+    # which is exactly the drone's 12 element state.
+    reference = KeyframeTrajectory(keyframes).sample(timeSpan)
+    referenceInterpolator = dfx.LinearInterpolation(ts=timeSpan, ys=reference)
 
-    xs = dfx.diffeqsolve(dfx.ODETerm(drone), 
-                        solver = dfx.Dopri5(), 
-                        stepsize_controller = dfx.PIDController(atol=10**(-6), rtol=10**(-6)), 
-                        t0 = t0, 
-                        t1 = tf, 
+    # Position is weighted well above attitude: the reference asks for level flight
+    # while translating, which is impossible for a quadrotor, so the regulator has to
+    # be free to tilt in order to move.
+    Q_kc = jnp.diag(jnp.array([300.0, 300.0, 300.0,   # position
+                                50.0,  50.0,  50.0,   # orientation
+                                 5.0,   5.0,   5.0,   # linear velocity
+                                 0.5,   0.5,   0.5])) # angular velocity
+    R_kc = jnp.eye(4) * 0.1
+
+    regulator = LinearQuadraticRegulator(drone, Q_kc, R_kc, trimControl)
+
+    # The Riccati matrix starts at zero, so the initial gain is zero and the drone
+    # simply holds trim until the forward integration converges on the steady gain.
+    initState = jnp.zeros(12)
+    initRiccati = jnp.zeros((12, 12))
+
+    startTime = time.time()
+    solution = dfx.diffeqsolve(dfx.ODETerm(regulator),
+                        solver = dfx.Dopri5(),
+                        stepsize_controller = dfx.PIDController(atol=10**(-5), rtol=10**(-5)),
+                        t0 = t0,
+                        t1 = tf,
                         dt0 = dt,
-                        saveat= dfx.SaveAt(ts=timeSpan),
-                        y0 = initState, 
-                        args = (inputInterp))
+                        saveat = dfx.SaveAt(ts=timeSpan),
+                        y0 = (initState, initRiccati),
+                        args = referenceInterpolator,
+                        max_steps = 500_000)
+    print(f"Time for loop execution: {time.time()-startTime}")
 
-    vis = TrajectoryAnalyser(trajectory = xs.ys.tolist(), labels = ['drone'], timeSpan=timeSpan, stl_path=STL_PATH, update_interval=dt)
+    flown = solution.ys[0]
+
+    trackingError = jnp.linalg.norm(flown[:,:3] - reference[:,:3], axis=1)
+    print(f"Tracking error: mean {trackingError.mean():.3f} m, max {trackingError.max():.3f} m")
+    print(f"Peak tilt: {jnp.abs(flown[:,3:5]).max():.2f} rad")
+
+    fig, (axPosition, axError) = plt.subplots(2, 1, sharex=True, figsize=(8, 6))
+
+    # The scientific_bw style draws everything in black and distinguishes series by
+    # linestyle, so the axes are separated by grey level instead: solid is flown,
+    # dotted is the reference it is chasing.
+    shades = {'x': '0.0', 'y': '0.45', 'z': '0.7'}
+    for index, name in enumerate('xyz'):
+        axPosition.plot(timeSpan, flown[:,index], '-',  color=shades[name], label=f'{name} flown')
+        axPosition.plot(timeSpan, reference[:,index], ':', color=shades[name], label=f'{name} reference')
+    axPosition.set_ylabel('Position [m]')
+    axPosition.set_title('Keyframe trajectory tracking under LQR')
+    axPosition.legend(ncol=3, fontsize=7)
+    axPosition.grid()
+
+    axError.plot(timeSpan, trackingError, label='Position error')
+    axError.set_xlabel('Time [s]')
+    axError.set_ylabel('Error [m]')
+    axError.set_title('Distance to reference')
+    axError.legend()
+    axError.grid()
+
+    fig.tight_layout()
+    plt.show()
+
+    vis = TrajectoryAnalyser(trajectory = [flown.tolist()],
+                             labels = ['drone'],
+                             timeSpan = timeSpan,
+                             stl_path = STL_PATH,
+                             update_interval = dt,
+                             target_trajectory = reference.tolist())
 
     vis.run()
 
@@ -258,7 +339,7 @@ def constrainedSimulation():
     initLinVelocity= jnp.array([  0.0,  0.0, 0.0,10.0])
     initState = jnp.concat([initPosition, initLinVelocity])
     
-    dt = 0.1
+    dt = 0.001
     t0 = 0.0
     tf = 5.0
     timeSpan = jnp.arange(t0, tf,dt)
@@ -392,11 +473,12 @@ SIMULATIONS = {
 
 
 if __name__ in {"__main__", "__mp_main__"}:
-    parser = argparse.ArgumentParser(
-        description='Run one of the Euler-Lagrange simulation examples.')
+    parser = argparse.ArgumentParser(description='Run one of the Euler-Lagrange simulation examples.')
+    
     parser.add_argument('simulation',
                         choices=sorted(SIMULATIONS),
                         help='Which example to run.')
+    
     args = parser.parse_args()
 
     SIMULATIONS[args.simulation]()

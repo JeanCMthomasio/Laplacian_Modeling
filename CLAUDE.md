@@ -45,7 +45,8 @@ xs = dfx.diffeqsolve(dfx.ODETerm(system), solver=dfx.Dopri5(), ..., args=control
 `Drone` (in `modules/system.py`) extends `AbstractLagrangianSystem` with:
 - **propellerThrustPolar / propellerTorquePolar**: `dfx.LinearInterpolation` objects mapping advance ratio J → CT/CQ coefficients (UIUC data)
 - **motorMixingMatrix**: converts [thrust, pitch, roll, yaw] commands → per-motor rotation speeds
-- `dynamics()` uses `jax.vmap` over 4 motors; control input must be a diffrax interpolator evaluated at time `t`
+- `dynamics()` uses `jax.vmap` over 4 motors. The control input may be either a diffrax interpolator or an already-evaluated array; `evaluateControl()` in `modules/system.py` resolves whichever arrives. Regulators produce arrays, replayed commands produce interpolators.
+- Geometry fields (`motorPositions`, `motorMixingMatrix`, `propellerDiameters`, `motorOrientation`, `motorRotationDirection`) are all annotated equinox fields with defaults, so they can be overridden per instance.
 
 ### Control (`modules/control.py`)
 
