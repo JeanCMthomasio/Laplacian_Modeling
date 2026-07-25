@@ -1,0 +1,15 @@
+# Core numerics and autodiff
+jax==0.6.2
+jaxlib==0.6.2
+
+# Patrick Kidger's JAX ecosystem
+equinox==0.12.2
+diffrax==0.7.0
+optimistix==0.0.10
+
+# Numerics and plotting
+numpy==2.2.6
+matplotlib==3.10.5
+
+# 3D trajectory viewer
+nicegui==2.23.3

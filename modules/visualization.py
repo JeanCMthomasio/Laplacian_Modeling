@@ -6,23 +6,31 @@ from dataclasses import dataclass
 from typing import List, Tuple
 from matplotlib import pyplot as plt
 
-# DroneVisualizer for animating a drone along a trajectory
+# Web UI for animating a body along a trajectory and plotting its states
 class TrajectoryAnalyser:
     """
-    DroneVisualizer for animating a drone along a trajectory.
+    NiceGUI interface that animates a body along a trajectory and builds 2D plots.
 
     Parameters
     ----------
-    trajectory : list[list[float]]
-        List of poses in the form [[x, y, z, pitch, roll, yaw], ...]
+    trajectory : list[list[float]] | list[list[list[float]]]
+        A single trajectory of poses [[x, y, z, pitch, roll, yaw, ...], ...],
+        or a list of such trajectories to overlay.
+    timeSpan : jnp.ndarray
+        Sample times matching the trajectory rows.
+    labels : list[str]
+        One legend label per trajectory.
     stl_path : str
-        Path to the STL file of the drone.
+        Path to the STL file rendered in the 3D scene.
     update_interval : float
         Time step in seconds for updating the animation.
+    target_trajectory : list[list[float]] | None
+        Optional reference trajectory drawn for comparison.
     """
-    def __init__(self, trajectory, timeSpan,labels, stl_path='path/to/file.stl', update_interval=0.05, target_trajectory=None):
-        # normalize trajectory input
-        if isinstance(trajectory[0][0], (float, int)):  # single trajectory
+    def __init__(self, trajectory, timeSpan, labels, stl_path='static/propeller.stl', update_interval=0.05, target_trajectory=None):
+        # Normalize to a list of trajectories: a single trajectory has scalar
+        # innermost entries, a list of trajectories has sequences there.
+        if np.ndim(trajectory[0][0]) == 0:  # single trajectory
             self.trajectories = [trajectory]
         else:  # already multiple
             self.trajectories = trajectory
@@ -155,28 +163,28 @@ class TrajectoryAnalyser:
                     fig = plt.gcf()     
                     ax = fig.gca()
 
-                    for i, (trajectory, lable) in enumerate(zip(self.trajectories, self.labels)):
+                    for i, (trajectory, label) in enumerate(zip(self.trajectories, self.labels)):
                         trajectory = jnp.array(trajectory)
                         if self.target_trajectory is not None:
                             target_trajectory = jnp.array(self.target_trajectory)
 
                         if x_idx != 12 and y_idx != 12:
-                            ax.plot(trajectory[:, x_idx], trajectory[:, y_idx], label=lable)
+                            ax.plot(trajectory[:, x_idx], trajectory[:, y_idx], label=label)
                             if i == len(self.trajectories)-1 and self.target_trajectory is not None:
                                 ax.plot(target_trajectory[:, x_idx], target_trajectory[:, y_idx], ':', label='Objetivo')
 
                         elif x_idx == 12 and y_idx != 12:
-                            ax.plot(self.timeSpan, trajectory[:, y_idx], label=lable)
+                            ax.plot(self.timeSpan, trajectory[:, y_idx], label=label)
                             if i == len(self.trajectories)-1 and self.target_trajectory is not None:
                                 ax.plot(self.timeSpan, target_trajectory[:, y_idx], ':', label='Objetivo')
 
                         elif x_idx != 12 and y_idx == 12:
-                            ax.plot(trajectory[:, x_idx], self.timeSpan, label=lable)
+                            ax.plot(trajectory[:, x_idx], self.timeSpan, label=label)
                             if i == len(self.trajectories)-1 and self.target_trajectory is not None:
                                 ax.plot(target_trajectory[:, y_idx], self.timeSpan, ':', label='Objetivo')
 
                         elif x_idx == 12 and y_idx == 12:
-                            ax.plot(self.timeSpan, self.timeSpan, label=lable)
+                            ax.plot(self.timeSpan, self.timeSpan, label=label)
                             if i == len(self.trajectories)-1 and self.target_trajectory is not None:
                                 ax.plot(self.timeSpan, self.timeSpan, ':', label='Objetivo')
 
@@ -276,7 +284,7 @@ class InterpolatorTrajectory:
     
 
 
-def __testeKeyframeTrajectory():
+def _testKeyframeTrajectory():
 
     kf = [
         Keyframe(0.0, np.array([0, 0, 0]), np.radians([0, 0, 0])),
@@ -290,7 +298,7 @@ def __testeKeyframeTrajectory():
     print(traj.sample(timeSpan=timeSpan).shape)
 
 
-def __testeVisualizar():
+def _testTrajectoryAnalyser():
     # generate a circular trajectory
     trajectory = []
     for t in range(500):
@@ -300,8 +308,11 @@ def __testeVisualizar():
         pitch = 0.3 * jnp.sin(t/25)
         roll  = 0.2 * jnp.sin(t/15)
         yaw   = t / 50
-        trajectory.append([x, y, z, pitch, roll, yaw])
+        trajectory.append([float(x), float(y), float(z), float(pitch), float(roll), float(yaw)])
 
-    vis = TrajectoryAnalyser(trajectory, stl_path='static/drone.stl')
+    vis = TrajectoryAnalyser(trajectory,
+                             timeSpan=jnp.arange(len(trajectory)) * 0.05,
+                             labels=['circular'],
+                             stl_path='static/propeller.stl')
 
     vis.run()

@@ -1,65 +1,74 @@
+"""
+Defines classes for system definition tasks.
+
+Base classes:
+- AbstractLagrangianSystem  -- equations of motion derived from a Lagrangian by autodiff;
+- ConstrainedLagrangianSystem -- adds holonomic constraints via Lagrange multipliers;
+- LTISystem / NonLTISystem  -- state space formulations used by the control module.
+
+Concrete systems:
+- HarmonicOscillator;
+- AxisSymmetricTop;
+- RigidBody;
+- Drone (derived from AbstractLagrangianSystem);
+- DoublePendulum (derived from ConstrainedLagrangianSystem).
+
+Classes prefixed with a double underscore are pre-refactor reference implementations
+and are kept for comparison only.
+
+TODO: Test if rotationMatrix is necessary or if it can be a post processing step.
+"""
+
 import diffrax as dfx   # https://github.com/patrick-kidger/diffrax
 import equinox as eqx   # https://github.com/patrick-kidger/equinox
 import jax              # https://github.com/jax-ml/jax
 import jax.numpy as jnp
 from functools import partial
-from .utilities import bodyRate2EulerRate, rotationMatrix
 from abc import abstractmethod
 
-"""
-Defines classes for system definition tasks
-- Abstract Lagrangian System;
-- Linear Time Invariant System;
-- Non Linear Time Invariant System;
-- Rigid Body State Space System;
-- Harmonic Oscilator;
-- Drone (Derived from RigidBodySS)
-    TODO: Test if rotationMatrix function is necessery or if can br post processing step;
-
-"""
+from .utilities import bodyRate2EulerRate, rotationMatrix
 
 
-#
 class AbstractLagrangianSystem(eqx.Module):
 
     def __call__(self, t: float, state: jnp.ndarray, controlInput: jnp.ndarray):
 
         # Splits the state into components
-        generalizedCooordinates, generalizedVelocities = jnp.split(state, 2)
+        generalizedCoordinates, generalizedVelocities = jnp.split(state, 2)
 
         # Computes resultant forces
         resultantForce = self.dynamics(t, state, controlInput)
 
-        # Compute the linear and angular acelerations
+        # Compute the linear and angular accelerations
         accelerations  = self.acceleration(t, state, resultantForce)
 
         # Compute the state rate of change
         dState_dt = jnp.concat([generalizedVelocities, accelerations])
 
         return dState_dt
-    
+        
     @abstractmethod
-    def lagrangian(self, t: float, generalizedCooordinates: jnp.ndarray, generalizedVelocities: jnp.ndarray):
+    def lagrangian(self, t: float, generalizedCoordinates: jnp.ndarray, generalizedVelocities: jnp.ndarray):
         raise NotImplementedError
     
     def acceleration(self, t, state, resultantForces):
         '''
-        Calculates aceleration based on lagrangian.
+        Calculates acceleration based on lagrangian.
         Ref: Structure and interpretation of classical mechanics Eq. 1.128 (pg. 69)
         '''
-        generalizedCooordinates, generalizedVelocities = jnp.split(state, 2)
+        generalizedCoordinates, generalizedVelocities = jnp.split(state, 2)
 
-        d1L  = jax.jacfwd(self.lagrangian, argnums=1)(t, generalizedCooordinates, generalizedVelocities) 
+        d1L  = jax.jacfwd(self.lagrangian, argnums=1)(t, generalizedCoordinates, generalizedVelocities) 
         d2L  = jax.jacfwd(self.lagrangian, argnums=2)
-        d0d2L= jax.jacrev(d2L,  argnums=0)(t, generalizedCooordinates, generalizedVelocities)
-        d1d2L= jax.jacrev(d2L,  argnums=1)(t, generalizedCooordinates, generalizedVelocities)
-        d2d2L= jax.jacrev(d2L,  argnums=2)(t, generalizedCooordinates, generalizedVelocities)
+        d0d2L= jax.jacrev(d2L,  argnums=0)(t, generalizedCoordinates, generalizedVelocities)
+        d1d2L= jax.jacrev(d2L,  argnums=1)(t, generalizedCoordinates, generalizedVelocities)
+        d2d2L= jax.jacrev(d2L,  argnums=2)(t, generalizedCoordinates, generalizedVelocities)
 
         return jnp.linalg.inv(d2d2L) @ (d1L - d0d2L - d1d2L @ generalizedVelocities + resultantForces)
     
     def dynamics(self, t, state, controlInput):
-        generalizedCooordinates, generalizedVelocities = jnp.split(state, 2)
-        return jnp.zeros_like(generalizedCooordinates)
+        generalizedCoordinates, generalizedVelocities = jnp.split(state, 2)
+        return jnp.zeros_like(generalizedCoordinates)
     
     def observe(self, t, state):
         return state
@@ -80,27 +89,31 @@ class LTISystem(eqx.Module):
 
 # Create a class for representing Non-Linear Time Invariant System
 class NonLTISystem(eqx.Module):
-    f=None
-    g=None
+    f: callable = eqx.field(static=True)   # State dynamics f(t, x, u)
+    g: callable = eqx.field(static=True)   # Observation   g(t, x, u)
 
     def __call__(self, t: float, state: jnp.ndarray, control: dfx.LinearInterpolation, *args, **kwds):
         return self.f(t, state, control.evaluate(t))
-    
+
     def observe(self, t: float, state: jnp.ndarray, control: dfx.LinearInterpolation, *args, **kwds):
         return self.g(t, state, control.evaluate(t))
-    
-    def linearize(self, t: float, state: jnp.ndarray, control: dfx.LinearInterpolation, *args, **kwds):
-        # Gradient of system dynamics with respect to the state
-        A = jax.grad(self.f, argnums=1)(t, state, control)
-        # Gradient of system dynamics with respect to the control input
-        B = jax.grad(self.f, argnums=2)(t, state, control)
-        # Gradient of obervation with respect to the state
-        C = jax.grad(self.f, argnums=1)(t, state, control)
+
+    def linearize(self, t: float, state: jnp.ndarray, control: jnp.ndarray, *args, **kwds):
+        '''
+        First order Taylor expansion about (state, control). Both must be evaluated
+        arrays here, not interpolators, since they are the points being differentiated at.
+        '''
+        # Jacobian of system dynamics with respect to the state
+        A = jax.jacobian(self.f, argnums=1)(t, state, control)
+        # Jacobian of system dynamics with respect to the control input
+        B = jax.jacobian(self.f, argnums=2)(t, state, control)
+        # Jacobian of observation with respect to the state
+        C = jax.jacobian(self.g, argnums=1)(t, state, control)
         return LTISystem(A, B, C)
 
 
-# (Legacy) Harmonic Oscialtor Model using Lagrangian Mechanics
-class __HarmonicOscilator(eqx.Module):
+# (Legacy) Harmonic Oscillator Model using Lagrangian Mechanics
+class __HarmonicOscillator(eqx.Module):
     # Ref: Structure and interpretation of classical mechanics 2.10 
     mass: float
     spring: float
@@ -121,7 +134,7 @@ class __HarmonicOscilator(eqx.Module):
 
 
 # (Legacy) Rigid Body Dynamics using Lagrangian Mechanics in State Space Formulation
-class __AxisSymetricTopStateSpace(eqx.Module):
+class __AxisSymmetricTopStateSpace(eqx.Module):
     '''
     Class for modeling a axissymetric top
     Ref: Structure and interpretation of classical mechanics 2.10 
@@ -133,7 +146,7 @@ class __AxisSymetricTopStateSpace(eqx.Module):
         # orientation      = state[0:3]
         angularVelocities = state[3:6]
     
-        # Compute the linear and angular aceletations
+        # Compute the linear and angular accelerations
         accelerations   = self.acceleration(t, state, args)
 
         # Compute the state rate of change
@@ -141,8 +154,8 @@ class __AxisSymetricTopStateSpace(eqx.Module):
         return dState_dt
 
     @jax.jit
-    def lagrangian(self, t, generalizedCooordinates, generalizedVelocities):
-        theta, phi, psi          = generalizedCooordinates
+    def lagrangian(self, t, generalizedCoordinates, generalizedVelocities):
+        theta, phi, psi          = generalizedCoordinates
         thetaDot, phiDot, psiDot = generalizedVelocities
         K = 0.5 * (3.28*10**-4) * (thetaDot**2 + phiDot**2 * jnp.sin(theta)**2) + 0.5 * (6.60*10**-5) * (psiDot + phiDot * jnp.cos(theta))**2
         T = 0.0456 * jnp.cos(theta)
@@ -153,13 +166,13 @@ class __AxisSymetricTopStateSpace(eqx.Module):
         '''
         Ref: Structure and interpretation of classical mechanics Eq. 1.128 (pág. 69)
         '''
-        generalizedCooordinates = state[0: 3]
+        generalizedCoordinates = state[0: 3]
         generalizedVelocities   = state[3: 6]
-        d1L  = jax.jacfwd(self.lagrangian, argnums=1)(t, generalizedCooordinates, generalizedVelocities) 
+        d1L  = jax.jacfwd(self.lagrangian, argnums=1)(t, generalizedCoordinates, generalizedVelocities) 
         d2L  = jax.jacfwd(self.lagrangian, argnums=2)
-        d0d2L= jax.jacrev(d2L,  argnums=0)(t, generalizedCooordinates, generalizedVelocities)
-        d1d2L= jax.jacrev(d2L,  argnums=1)(t, generalizedCooordinates, generalizedVelocities)
-        d2d2L= jax.jacrev(d2L,  argnums=2)(t, generalizedCooordinates, generalizedVelocities)
+        d0d2L= jax.jacrev(d2L,  argnums=0)(t, generalizedCoordinates, generalizedVelocities)
+        d1d2L= jax.jacrev(d2L,  argnums=1)(t, generalizedCoordinates, generalizedVelocities)
+        d2d2L= jax.jacrev(d2L,  argnums=2)(t, generalizedCoordinates, generalizedVelocities)
         return jnp.linalg.inv(d2d2L) @ (d1L - d0d2L - d1d2L @ generalizedVelocities + generalizedForces)
 
 
@@ -207,7 +220,7 @@ class __RigidBodySS(eqx.Module):
         # Computes resultant forces
         resultantForce = self.dynamics(t, state, controlInput)
 
-        # Compute the linear and angular acelerations
+        # Compute the linear and angular accelerations
         accelerations  = self.acceleration(t, state, resultantForce)
 
         # Compute the state rate of change
@@ -215,9 +228,9 @@ class __RigidBodySS(eqx.Module):
 
         return dState_dt
 
-    def lagrangian(self, t, generalizedCooordinates, generalizedVelocities):
-        coordinates      = generalizedCooordinates[0:3]
-        orientation      = generalizedCooordinates[3:6]
+    def lagrangian(self, t, generalizedCoordinates, generalizedVelocities):
+        coordinates      = generalizedCoordinates[0:3]
+        orientation      = generalizedCoordinates[3:6]
         linearVelocities = generalizedVelocities[0:3]
         angularVelocities= generalizedVelocities[3:6]
 
@@ -227,22 +240,22 @@ class __RigidBodySS(eqx.Module):
     
     def acceleration(self, t, state, resultantForces):
         '''
-        Calculates aceleration based on lagrangian.
+        Calculates acceleration based on lagrangian.
         Ref: Structure and interpretation of classical mechanics Eq. 1.128 (pg. 69)
         '''
-        generalizedCooordinates = state[0: 6]
+        generalizedCoordinates = state[0: 6]
         generalizedVelocities   = state[6:12]
-        d1L  = jax.jacfwd(self.lagrangian, argnums=1)(t, generalizedCooordinates, generalizedVelocities) 
+        d1L  = jax.jacfwd(self.lagrangian, argnums=1)(t, generalizedCoordinates, generalizedVelocities) 
         d2L  = jax.jacfwd(self.lagrangian, argnums=2)
-        d0d2L= jax.jacrev(d2L,  argnums=0)(t, generalizedCooordinates, generalizedVelocities)
-        d1d2L= jax.jacrev(d2L,  argnums=1)(t, generalizedCooordinates, generalizedVelocities)
-        d2d2L= jax.jacrev(d2L,  argnums=2)(t, generalizedCooordinates, generalizedVelocities)
+        d0d2L= jax.jacrev(d2L,  argnums=0)(t, generalizedCoordinates, generalizedVelocities)
+        d1d2L= jax.jacrev(d2L,  argnums=1)(t, generalizedCoordinates, generalizedVelocities)
+        d2d2L= jax.jacrev(d2L,  argnums=2)(t, generalizedCoordinates, generalizedVelocities)
         return jnp.linalg.inv(d2d2L) @ (d1L - d0d2L - d1d2L @ generalizedVelocities + resultantForces)
 
     def dynamics(self, t, state, controlInput):
-        generalizedCooordinates = state[0: 6]
+        generalizedCoordinates = state[0: 6]
         generalizedVelocities   = state[6:12]
-        return jnp.zeros_like(generalizedCooordinates)
+        return jnp.zeros_like(generalizedCoordinates)
     
     def observe(self, t, state):
         return state
@@ -251,9 +264,9 @@ class __RigidBodySS(eqx.Module):
 # Derives the drone class from the rigid body class
 class __Drone(__RigidBodySS):
 
-    propelerTrustPolar  : eqx.Module 
+    propellerThrustPolar  : eqx.Module 
 
-    propelerTorquePolar : eqx.Module 
+    propellerTorquePolar : eqx.Module 
     
     density: float = 1.225 # kg/m³
 
@@ -273,27 +286,27 @@ class __Drone(__RigidBodySS):
         [1.0, 1.0,-1.0,-1.0],
     ])
 
-    # Propelers caracteristics
-    propelerDiameters = jnp.array([1.0, 1.0, 1.0, 1.0])
+    # Propellers characteristics
+    propellerDiameters = jnp.array([1.0, 1.0, 1.0, 1.0])
 
-    motorOrientation  = jnp.array([[0.0, 0.0, 1.0] for _ in propelerDiameters])
+    motorOrientation  = jnp.array([[0.0, 0.0, 1.0] for _ in propellerDiameters])
 
     motorRotationDirection = jnp.array([[1.0], [-1.0], [1.0], [-1.0]])
 
         
-    # Computes the forces generated by the propelers
+    # Computes the forces generated by the propellers
     @partial(jax.vmap, in_axes=(None, 0, 0, 0))
-    def propelerForces(self, rotorSpeed, speed, diameter):
+    def propellerForces(self, rotorSpeed, speed, diameter):
         '''
-        Ref: UIUC Propeler Data Site
+        Ref: UIUC Propeller Data Site
         rotorSpeed: rotations per second
         speed: local speed normal to disk
         density: air density
         '''
         # rotorSpeedCorrected = jnp.abs(rotorSpeed)+0.0001 # Add correction that rotor sped can't be negative and is slightly above zero
         J = speed/(rotorSpeed*diameter)
-        CT =  self.propelerTrustPolar.evaluate(J)
-        CQ = self.propelerTorquePolar.evaluate(J) 
+        CT =  self.propellerThrustPolar.evaluate(J)
+        CQ = self.propellerTorquePolar.evaluate(J) 
         T = CT * (self.density * rotorSpeed**2 * diameter**4)
         Q = CQ * (self.density * rotorSpeed**3 * diameter**5)
         return jnp.array([T, Q])
@@ -306,26 +319,26 @@ class __Drone(__RigidBodySS):
         angularVelocities = state[9:12]
 
         # Evaluate target RPSs in the 
-        propelerRotationSpeeds = self.motorMixingMatrix @ controlInput
+        propellerRotationSpeeds = self.motorMixingMatrix @ controlInput
 
         # v_engine = V + omega x r
         engineFlowSpeedVector = linearVelocities + jnp.linalg.cross(angularVelocities, self.motorPositions)
         
-        # Takes the norm of the absolute value + small bias to stabelize derivative in near zero
+        # Takes the norm of the absolute value + small bias to stabilize derivative in near zero
         engineFlowSpeeds = jnp.linalg.norm(jnp.absolute(engineFlowSpeedVector)+1e-12, axis=1)
 
         # Calculate thrust and torques values
-        propelerForce = self.propelerForces(propelerRotationSpeeds, 
+        propellerForce = self.propellerForces(propellerRotationSpeeds, 
                                             engineFlowSpeeds,
-                                            self.propelerDiameters)
-        thrust, torque = propelerForce.T
+                                            self.propellerDiameters)
+        thrust, torque = propellerForce.T
         
-        # Orientates the trust and torque value
+        # Orientates the thrust and torque value
         thrustVector = thrust[:,None] * self.motorOrientation
         thrustTorque = jnp.linalg.cross(self.motorPositions, thrustVector)
-        propelerTorque = self.motorRotationDirection * torque[:,None] * self.motorOrientation
+        propellerTorque = self.motorRotationDirection * torque[:,None] * self.motorOrientation
 
-        torqueVector = propelerTorque + thrustTorque
+        torqueVector = propellerTorque + thrustTorque
 
         # Sum thrust and torques on global frame of referece
         rotMat = rotationMatrix(orientation)
@@ -336,15 +349,15 @@ class __Drone(__RigidBodySS):
         return jnp.concatenate([resultantThrust, resultantTorque])
 
 
-# Harmonic Oscialtor Model using Lagrangian Mechanics
-class HarmonicOscilator(AbstractLagrangianSystem):
+# Harmonic Oscillator Model using Lagrangian Mechanics
+class HarmonicOscillator(AbstractLagrangianSystem):
     # Ref: Structure and interpretation of classical mechanics 2.10 
     mass: float
     spring: float
 
-    def lagrangian(self, t, generalizedCooordinates, generalizedVelocities):
+    def lagrangian(self, t, generalizedCoordinates, generalizedVelocities):
         K = 0.5 * self.mass  *  (generalizedVelocities.T @ generalizedVelocities)
-        T = 0.5 * self.spring * (generalizedCooordinates.T @ generalizedCooordinates) 
+        T = 0.5 * self.spring * (generalizedCoordinates.T @ generalizedCoordinates) 
         return K - T
 
 
@@ -354,8 +367,8 @@ class RigidBody(AbstractLagrangianSystem):
     inertia: jnp.ndarray
     gravity: jnp.ndarray
 
-    def lagrangian(self, t, generalizedCooordinates, generalizedVelocities):
-        coordinates, orientation = jnp.split(generalizedCooordinates, 2)
+    def lagrangian(self, t, generalizedCoordinates, generalizedVelocities):
+        coordinates, orientation = jnp.split(generalizedCoordinates, 2)
         linearVelocities, angularVelocities = jnp.split(generalizedVelocities, 2)
 
         K = 0.5 * self.mass * (linearVelocities.T @ linearVelocities) + 0.5 * (angularVelocities.T @ self.inertia @ angularVelocities)
@@ -366,12 +379,12 @@ class RigidBody(AbstractLagrangianSystem):
         return controlInput(t,state)
     
 
-class AxisSymetricTop(AbstractLagrangianSystem):
+class AxisSymmetricTop(AbstractLagrangianSystem):
     '''
     Class for modeling a axissymetric top
     '''
-    def lagrangian(self, t, generalizedCooordinates, generalizedVelocities):
-        theta,       phi,    psi = generalizedCooordinates
+    def lagrangian(self, t, generalizedCoordinates, generalizedVelocities):
+        theta,       phi,    psi = generalizedCoordinates
         thetaDot, phiDot, psiDot = generalizedVelocities
         K = 0.5 * (3.28*10**-4) * (thetaDot**2 + phiDot**2 * jnp.sin(theta)**2) + 0.5 * (6.60*10**-5) * (psiDot + phiDot * jnp.cos(theta))**2
         T = 0.0456 * jnp.cos(theta)
@@ -384,9 +397,9 @@ class Drone(AbstractLagrangianSystem):
     inertia: jnp.ndarray
     gravity: jnp.ndarray
 
-    propelerTrustPolar  : eqx.Module 
+    propellerThrustPolar  : eqx.Module 
 
-    propelerTorquePolar : eqx.Module 
+    propellerTorquePolar : eqx.Module 
     
     density: float = 1.225 # kg/m³
 
@@ -406,34 +419,34 @@ class Drone(AbstractLagrangianSystem):
         [1.0, 1.0,-1.0,-1.0],
     ])
 
-    # Propelers caracteristics
-    propelerDiameters = jnp.array([1.0, 1.0, 1.0, 1.0])
+    # Propellers characteristics
+    propellerDiameters = jnp.array([1.0, 1.0, 1.0, 1.0])
 
-    motorOrientation  = jnp.array([[0.0, 0.0, 1.0] for _ in propelerDiameters])
+    motorOrientation  = jnp.array([[0.0, 0.0, 1.0] for _ in propellerDiameters])
 
     motorRotationDirection = jnp.array([[1.0], [-1.0], [1.0], [-1.0]])
 
     # Lagrangian definition for a rigid body
-    def lagrangian(self, t, generalizedCooordinates, generalizedVelocities):
-        coordinates, orientation = jnp.split(generalizedCooordinates, 2)
+    def lagrangian(self, t, generalizedCoordinates, generalizedVelocities):
+        coordinates, orientation = jnp.split(generalizedCoordinates, 2)
         linearVelocities, angularVelocities = jnp.split(generalizedVelocities, 2)
 
         K = 0.5 * self.mass * (linearVelocities.T @ linearVelocities) + 0.5 * (angularVelocities.T @ self.inertia @ angularVelocities)
         T = -self.mass * (self.gravity.T @ coordinates)
         return K - T
         
-    # Computes the forces generated by the propelers
+    # Computes the forces generated by the propellers
     @partial(jax.vmap, in_axes=(None, 0, 0, 0))
-    def propelerForces(self, rotorSpeed, speed, diameter):
+    def propellerForces(self, rotorSpeed, speed, diameter):
         '''
-        Ref: UIUC Propeler Data Site
+        Ref: UIUC Propeller Data Site
         rotorSpeed: rotations per second
         speed: local speed normal to disk
         density: air density
         '''
         J = speed/((jnp.abs(rotorSpeed) + 1e-12)*diameter)
-        CT =  self.propelerTrustPolar.evaluate(J)
-        CQ = self.propelerTorquePolar.evaluate(J) 
+        CT =  self.propellerThrustPolar.evaluate(J)
+        CQ = self.propellerTorquePolar.evaluate(J) 
         T = CT * (self.density * rotorSpeed**2 * diameter**4)
         Q = CQ * (self.density * rotorSpeed**3 * diameter**5)
         return jnp.array([T, Q])
@@ -446,26 +459,26 @@ class Drone(AbstractLagrangianSystem):
         angularVelocities = state[9:12]
 
         # Evaluate target RPSs in the 
-        propelerRotationSpeeds = self.motorMixingMatrix @ controlInput.evaluate(t)
+        propellerRotationSpeeds = self.motorMixingMatrix @ controlInput.evaluate(t)
 
         # v_engine = V + omega x r
         engineFlowSpeedVector = linearVelocities + jnp.linalg.cross(angularVelocities, self.motorPositions)
         
-        # Takes the norm of the absolute value + small bias to stabelize derivative in near zero
+        # Takes the norm of the absolute value + small bias to stabilize derivative in near zero
         engineFlowSpeeds = jnp.linalg.norm(jnp.absolute(engineFlowSpeedVector)+1e-12, axis=1)
 
         # Calculate thrust and torques values
-        propelerForce = self.propelerForces(propelerRotationSpeeds, 
+        propellerForce = self.propellerForces(propellerRotationSpeeds, 
                                             engineFlowSpeeds,
-                                            self.propelerDiameters)
-        thrust, torque = propelerForce.T
+                                            self.propellerDiameters)
+        thrust, torque = propellerForce.T
         
-        # Orientates the trust and torque value
+        # Orientates the thrust and torque value
         thrustVector = thrust[:,None] * self.motorOrientation
         thrustTorque = jnp.linalg.cross(self.motorPositions, thrustVector)
-        propelerTorque = self.motorRotationDirection * torque[:,None] * self.motorOrientation
+        propellerTorque = self.motorRotationDirection * torque[:,None] * self.motorOrientation
 
-        torqueVector = propelerTorque + thrustTorque
+        torqueVector = propellerTorque + thrustTorque
 
         # Sum thrust and torques on global frame of referece
         rotMat = rotationMatrix(orientation)
@@ -490,7 +503,7 @@ class ConstrainedLagrangianSystem(AbstractLagrangianSystem):
     constraintHessian: callable = eqx.field(static=True, default=None)   # Precomputed Hessian of constraint
     lagrangianHessian: callable = eqx.field(static=True, default=None)   # Precomputed Hessian of Lagrangian w.r.t. velocities
 
-    def constraint(self, q):
+    def constraint(self, state):
         '''Holonomic constraint C(q) = 0. Override in subclasses with constraints.'''
         return jnp.array([])  # Default: no constraints
 
@@ -518,9 +531,6 @@ class ConstrainedLagrangianSystem(AbstractLagrangianSystem):
         '''
         generalizedCoordinates, generalizedVelocities = jnp.split(state, 2)
 
-        if self.constraint is None:
-            return jnp.zeros_like(generalizedCoordinates)
-
         # Compute constraint value and Jacobian (using precomputed functions)
         C = self.constraint(generalizedCoordinates)
         J = self.constraintJacobian(generalizedCoordinates)
@@ -538,7 +548,7 @@ class ConstrainedLagrangianSystem(AbstractLagrangianSystem):
         W = jnp.linalg.inv(W_inv)
 
         # Feedback parameters for constraint stabilization
-        ks, kd = 1_000_000.0, 1_000.0
+        ks, kd = 1_000.0, 1_000.0
 
         # Right-hand side: -J̇q̇ - JWQ - ks*C - kd*Ċ
         rhs = -Jdot @ generalizedVelocities - J @ W @ externalForces - ks * C - kd * Cdot
@@ -619,12 +629,12 @@ class DoublePendulum(ConstrainedLagrangianSystem):
 
         return KE - PE
 
-    def constraint(self, q):
+    def constraint(self, state):
         '''
         Constraint functions C(q) = 0
         Returns vector of constraint violations
         '''
-        x1, y1, x2, y2 = q
+        x1, y1, x2, y2 = state
 
         # Constraint 1: first mass is at distance L1 from origin
         C1 = x1**2 + y1**2 - self.L1**2
@@ -633,3 +643,54 @@ class DoublePendulum(ConstrainedLagrangianSystem):
         C2 = (x2 - x1)**2 + (y2 - y1)**2 - self.L2**2
 
         return jnp.array([C1, C2])
+    
+# class ConstrainedTop(ConstrainedLagrangianSystem):
+#     mass: float
+#     inertia: jnp.ndarray
+#     gravity: jnp.ndarray
+
+#     def lagrangian(self, t, generalizedCoordinates, generalizedVelocities):
+#         coordinates, orientation = jnp.split(generalizedCoordinates, 2)
+#         linearVelocities, angularVelocities = jnp.split(generalizedVelocities, 2)
+
+#         K = 0.5 * self.mass * (linearVelocities.T @ linearVelocities) + 0.5 * (angularVelocities.T @ self.inertia @ angularVelocities)
+#         T = -self.mass * (self.gravity.T @ coordinates)
+#         return K - T
+    
+#     def constraint(self, state):
+#         coordinates, orientation, linearVelocities, angularVelocities = jnp.split(state, 4)
+
+
+#         return 0
+    
+# class Aircraft(AbstractLagrangianSystem):
+    # mass: float
+    # density: float
+    # inertia: jnp.ndarray
+    # gravity: jnp.ndarray
+    # aerodynamicCoeficients: jnp.ndarray
+    # S: float
+    # B: float
+    # C: float
+
+    # def lagrangian(self, t, generalizedCoordinates, generalizedVelocities):
+    #     coordinates, orientation = jnp.split(generalizedCoordinates, 2)
+    #     linearVelocities, angularVelocities = jnp.split(generalizedVelocities, 2)
+
+    #     K = 0.5 * self.mass * (linearVelocities.T @ linearVelocities) + 0.5 * (angularVelocities.T @ self.inertia @ angularVelocities)
+    #     T = -self.mass * (self.gravity.T @ coordinates)
+    #     return K - T
+    
+    # def dynamics(self, t, state, controlInput):
+    #     position, orientation, linearVelocity, angularVelocity = jnp.split(state, 4)
+        
+    #     alpha, beta, V = vectorToAero(linearVelocity)
+
+    #     q = 0.5 * self.density * V**2
+
+    #     Cd, Cy, Cl, CL, CM, CN = self.aerodynamicCoeficients
+
+
+
+
+    #     return jnp.zeros_like(jnp.concat(position, orientation))

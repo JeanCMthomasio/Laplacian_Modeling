@@ -1,5 +1,7 @@
-import diffrax as dfx     # https://github.com/patrick-kidger/diffrax
-import equinox as eqx     # https://github.com/patrick-kidger/equinox
+"""
+Shared helpers: rotations, body-rate conversion, trim solving and the ISA atmosphere.
+"""
+
 import optimistix as optx # https://docs.kidger.site/optimistix/
 import jax                # https://github.com/jax-ml/jax
 import jax.numpy as jnp
@@ -88,7 +90,7 @@ class ISA:
 
     All inputs/outputs are compatible with both Python floats and JAX arrays.
 
-    By: Claude Sonet 4.6
+    By: Claude Sonnet 4.5
     """
 
     # --- Fundamental constants ---
