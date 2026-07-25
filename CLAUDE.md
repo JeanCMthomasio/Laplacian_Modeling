@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-A Lagrangian mechanics simulator for physical systems (harmonic oscillator, rigid bodies, drones) built on JAX with automatic differentiation. Part of a thesis (TCC) on Euler-Lagrange modeling and control.
+A Lagrangian mechanics simulator for physical systems (harmonic oscillator, rigid bodies, drones) built on JAX with automatic differentiation. Part of an undergraduate thesis on Euler-Lagrange modeling and control.
 
 ## Running Simulations
 

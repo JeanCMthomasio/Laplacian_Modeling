@@ -121,21 +121,21 @@ def simulateAxisSymmetricTop():
 
     # Both angles share an axis; both are in radians on a comparable scale.
     # Structure and Interpretation of Classical Mechanics, Figures 2.5 and 2.6
-    axAngles.plot(timeSpan,     jnp.pi - xs.ys[:,0], label=r'$\pi - \theta$ (inclinação)')
-    axAngles.plot(timeSpan[1:], phi,                 label=r'$\phi$ (precessão)')
-    axAngles.set_ylabel('Ângulo [rad]')
+    axAngles.plot(timeSpan,     jnp.pi - xs.ys[:,0], label=r'$\pi - \theta$ (nutation)')
+    axAngles.plot(timeSpan[1:], phi,                 label=r'$\phi$ (precession)')
+    axAngles.set_ylabel('Angle [rad]')
     axAngles.set_ylim(0, 2*jnp.pi)
-    axAngles.set_title('Pião simétrico: ângulos de inclinação e precessão')
+    axAngles.set_title('Axis-symmetric top: nutation and precession angles')
     axAngles.legend()
     axAngles.grid()
 
     # The spin rate needs its own axis: different unit and two orders of magnitude larger.
     # Structure and Interpretation of Classical Mechanics, Figure 2.7
-    axSpin.plot(timeSpan, xs.ys[:,5], label=r'$\dot{\psi}$ (rotação própria)')
-    axSpin.set_xlabel('Tempo [s]')
-    axSpin.set_ylabel('Velocidade [rad/s]')
+    axSpin.plot(timeSpan, xs.ys[:,5], label=r'$\dot{\psi}$ (spin)')
+    axSpin.set_xlabel('Time [s]')
+    axSpin.set_ylabel('Angular velocity [rad/s]')
     axSpin.set_ylim(0, 200)
-    axSpin.set_title('Velocidade de rotação')
+    axSpin.set_title('Spin rate')
     axSpin.legend()
     axSpin.grid()
 
@@ -286,18 +286,18 @@ def constrainedSimulation():
 
     # Total energy should be conserved; the drift measures how much the Baumgarte
     # stabilization terms inject or remove.
-    axEnergy.plot(timeSpan, energy - energy[0], label='Deriva de energia')
-    axEnergy.set_title('Conservação de energia')
-    axEnergy.set_xlabel('Tempo [s]')
+    axEnergy.plot(timeSpan, energy - energy[0], label='Energy drift')
+    axEnergy.set_title('Energy conservation')
+    axEnergy.set_xlabel('Time [s]')
     axEnergy.set_ylabel('$E(t) - E(0)$ [J]')
     axEnergy.legend()
     axEnergy.grid()
 
     # Paths traced by the two masses in the plane
-    axPath.plot(x1, y1, label='Massa 1')
-    axPath.plot(x2, y2, label='Massa 2')
-    axPath.plot([0], [0], 'ko', markersize=6, label='Pivô')
-    axPath.set_title('Trajetória no plano')
+    axPath.plot(x1, y1, label='Mass 1')
+    axPath.plot(x2, y2, label='Mass 2')
+    axPath.plot([0], [0], 'ko', markersize=6, label='Pivot')
+    axPath.set_title('Planar trajectory')
     axPath.set_xlabel('x [m]')
     axPath.set_ylabel('y [m]')
     axPath.set_aspect('equal')

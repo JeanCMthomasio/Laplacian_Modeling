@@ -164,7 +164,7 @@ class __AxisSymmetricTopStateSpace(eqx.Module):
     @jax.jit
     def acceleration(self, t, state, generalizedForces):
         '''
-        Ref: Structure and interpretation of classical mechanics Eq. 1.128 (pág. 69)
+        Ref: Structure and interpretation of classical mechanics Eq. 1.128 (pg. 69)
         '''
         generalizedCoordinates = state[0: 3]
         generalizedVelocities   = state[3: 6]

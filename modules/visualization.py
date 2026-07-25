@@ -44,7 +44,7 @@ class TrajectoryAnalyser:
 
         # mapping from index to human-readable label
         self.columns = {
-            "tempo (s)" : 12,
+            "time (s)" : 12,
             "x (m)" : 0,
             "y (m)" : 1,
             "z (m)" : 2,
@@ -94,7 +94,7 @@ class TrajectoryAnalyser:
 
                 # Dropdowns for selecting x and y
                 with ui.row():
-                    self.x_axis = ui.select(list(self.columns.keys()), value="tempo (s)", label="X Axis").classes("w-36")
+                    self.x_axis = ui.select(list(self.columns.keys()), value="time (s)", label="X Axis").classes("w-36")
                     self.y_axis = ui.select(list(self.columns.keys()), value="x (m)", label="Y Axis").classes("w-36")
                     # Button to add new plot
                     ui.button("Add Plot", on_click=self._add_plot).classes("mt-2")
@@ -171,22 +171,22 @@ class TrajectoryAnalyser:
                         if x_idx != 12 and y_idx != 12:
                             ax.plot(trajectory[:, x_idx], trajectory[:, y_idx], label=label)
                             if i == len(self.trajectories)-1 and self.target_trajectory is not None:
-                                ax.plot(target_trajectory[:, x_idx], target_trajectory[:, y_idx], ':', label='Objetivo')
+                                ax.plot(target_trajectory[:, x_idx], target_trajectory[:, y_idx], ':', label='Target')
 
                         elif x_idx == 12 and y_idx != 12:
                             ax.plot(self.timeSpan, trajectory[:, y_idx], label=label)
                             if i == len(self.trajectories)-1 and self.target_trajectory is not None:
-                                ax.plot(self.timeSpan, target_trajectory[:, y_idx], ':', label='Objetivo')
+                                ax.plot(self.timeSpan, target_trajectory[:, y_idx], ':', label='Target')
 
                         elif x_idx != 12 and y_idx == 12:
                             ax.plot(trajectory[:, x_idx], self.timeSpan, label=label)
                             if i == len(self.trajectories)-1 and self.target_trajectory is not None:
-                                ax.plot(target_trajectory[:, y_idx], self.timeSpan, ':', label='Objetivo')
+                                ax.plot(target_trajectory[:, y_idx], self.timeSpan, ':', label='Target')
 
                         elif x_idx == 12 and y_idx == 12:
                             ax.plot(self.timeSpan, self.timeSpan, label=label)
                             if i == len(self.trajectories)-1 and self.target_trajectory is not None:
-                                ax.plot(self.timeSpan, self.timeSpan, ':', label='Objetivo')
+                                ax.plot(self.timeSpan, self.timeSpan, ':', label='Target')
 
                     ax.set_xlabel(self.x_axis.value)
                     ax.set_ylabel(self.y_axis.value)

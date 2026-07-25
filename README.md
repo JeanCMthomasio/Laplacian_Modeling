@@ -6,7 +6,7 @@ automatically from a Lagrangian, using JAX automatic differentiation.
 You write the scalar Lagrangian `L = K - V`; the solver derives the accelerations. No
 hand-derived equations of motion, no symbolic algebra step.
 
-Developed as part of an undergraduate thesis (TCC) on Euler-Lagrange modeling and control
+Developed as part of an undergraduate thesis on Euler-Lagrange modeling and control
 by Jean Carlos Matter Thomasio.
 
 ## How it works
